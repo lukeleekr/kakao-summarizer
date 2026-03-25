@@ -6,7 +6,7 @@ import csv
 import io
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
@@ -131,3 +131,62 @@ def normalize_text(text: str) -> str:
 def normalize_messages(messages: list[dict]) -> list[dict]:
     """Apply normalization to all message texts."""
     return [{**m, "message": normalize_text(m["message"])} for m in messages]
+
+
+# ---------------------------------------------------------------------------
+# Task 4: Message stitching and URL-commentary pairing
+# ---------------------------------------------------------------------------
+
+URL_PATTERN = re.compile(r"https?://\S+")
+STITCH_GAP = timedelta(minutes=3)
+URL_PAIR_GAP = timedelta(minutes=2)
+
+
+def _parse_dt(date_str: str) -> datetime:
+    """Parse message datetime string."""
+    return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S")
+
+
+def stitch_messages(messages: list[dict]) -> list[dict]:
+    """Step 3: Merge consecutive same-user messages within 3 min gap."""
+    if not messages:
+        return []
+    result = [dict(messages[0])]
+    for m in messages[1:]:
+        prev = result[-1]
+        time_gap = _parse_dt(m["date"]) - _parse_dt(prev["date"])
+        if m["user"] == prev["user"] and time_gap <= STITCH_GAP:
+            result[-1] = {**prev, "message": prev["message"] + "\n" + m["message"]}
+        else:
+            result.append(dict(m))
+    return result
+
+
+def _is_url_only(text: str) -> bool:
+    """Check if message is just a URL."""
+    return bool(URL_PATTERN.fullmatch(text.strip()))
+
+
+def pair_url_commentary(messages: list[dict]) -> list[dict]:
+    """Step 4: Merge URL-only message with following commentary from same user."""
+    if not messages:
+        return []
+    result = []
+    skip_next = False
+    for i, m in enumerate(messages):
+        if skip_next:
+            skip_next = False
+            continue
+        if _is_url_only(m["message"]) and i + 1 < len(messages):
+            nxt = messages[i + 1]
+            time_gap = _parse_dt(nxt["date"]) - _parse_dt(m["date"])
+            if (
+                nxt["user"] == m["user"]
+                and time_gap <= URL_PAIR_GAP
+                and not _is_url_only(nxt["message"])
+            ):
+                result.append({**m, "message": m["message"] + "\n" + nxt["message"]})
+                skip_next = True
+                continue
+        result.append(dict(m))
+    return result

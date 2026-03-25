@@ -93,3 +93,74 @@ def test_normalize_text():
     assert normalize_text("hello   world") == "hello world"
     assert normalize_text("ＡＢＣ") == "ABC"
     assert "\n" in normalize_text("line1\nline2")  # preserves newlines
+
+
+# Task 4 tests
+def test_stitch_same_user_consecutive():
+    from summarize_kakao import stitch_messages
+
+    messages = [
+        {"date": "2026-03-24 00:01:44", "user": "A", "message": "보안이 엄격한 곳에서"},
+        {"date": "2026-03-24 00:01:51", "user": "A", "message": "허락하는게"},
+        {"date": "2026-03-24 00:03:57", "user": "A", "message": "sp"},
+        {"date": "2026-03-24 00:03:58", "user": "A", "message": "네"},
+    ]
+    result = stitch_messages(messages)
+    assert len(result) == 1
+    assert "보안이 엄격한 곳에서" in result[0]["message"]
+    assert "허락하는게" in result[0]["message"]
+
+
+def test_stitch_breaks_on_different_user():
+    from summarize_kakao import stitch_messages
+
+    messages = [
+        {"date": "2026-03-24 00:01:00", "user": "A", "message": "first"},
+        {"date": "2026-03-24 00:01:10", "user": "B", "message": "reply"},
+        {"date": "2026-03-24 00:01:20", "user": "A", "message": "second"},
+    ]
+    result = stitch_messages(messages)
+    assert len(result) == 3
+
+
+def test_stitch_breaks_on_time_gap():
+    from summarize_kakao import stitch_messages
+
+    messages = [
+        {"date": "2026-03-24 00:01:00", "user": "A", "message": "first"},
+        {"date": "2026-03-24 00:05:00", "user": "A", "message": "second"},
+    ]
+    result = stitch_messages(messages)
+    assert len(result) == 2
+
+
+def test_pair_url_with_commentary():
+    from summarize_kakao import pair_url_commentary
+
+    messages = [
+        {
+            "date": "2026-03-24 04:43:58",
+            "user": "겟프리",
+            "message": "https://youtube.com/shorts/abc",
+        },
+        {
+            "date": "2026-03-24 04:44:09",
+            "user": "겟프리",
+            "message": "이거 AI 로 만든 영상입니다",
+        },
+    ]
+    result = pair_url_commentary(messages)
+    assert len(result) == 1
+    assert "https://youtube.com/shorts/abc" in result[0]["message"]
+    assert "AI 로 만든 영상" in result[0]["message"]
+
+
+def test_pair_url_no_merge_different_user():
+    from summarize_kakao import pair_url_commentary
+
+    messages = [
+        {"date": "2026-03-24 04:43:58", "user": "A", "message": "https://example.com"},
+        {"date": "2026-03-24 04:44:09", "user": "B", "message": "interesting"},
+    ]
+    result = pair_url_commentary(messages)
+    assert len(result) == 2
