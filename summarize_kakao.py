@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import TextIO
 
 
+# ---------------------------------------------------------------------------
+# Task 2: CSV parsing and date filtering
+# ---------------------------------------------------------------------------
+
+
 def parse_csv(source: TextIO) -> list[dict]:
     """Parse KakaoTalk CSV export into list of message dicts."""
     reader = csv.reader(source)
@@ -189,4 +194,124 @@ def pair_url_commentary(messages: list[dict]) -> list[dict]:
                 skip_next = True
                 continue
         result.append(dict(m))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Task 5: Noise classification, bot extraction, deduplication
+# ---------------------------------------------------------------------------
+
+EMOJI_PATTERN = re.compile(
+    r"[\U0001F600-\U0001F64F"
+    r"\U0001F300-\U0001F5FF"
+    r"\U0001F680-\U0001F6FF"
+    r"\U0001F1E0-\U0001F1FF"
+    r"\U0001FA00-\U0001FAFF"
+    r"\U00002702-\U000027B0"
+    r"\u2600-\u27BF"
+    r"\uFE0F]",
+)
+JAMO_NOISE = re.compile(r"^[ㄱ-ㅎㅏ-ㅣ]{1,6}$")
+SHORT_INTERJECTIONS = frozenset(
+    {
+        "헐",
+        "헉",
+        "굿",
+        "인정",
+        "오",
+        "완",
+        "콜",
+        "ok",
+        "thx",
+        "ㅇㅋ",
+        "ㄱㅅ",
+    }
+)
+JAMO_ABBREV = frozenset(
+    {"ㄱㄱ", "ㄹㅇ", "ㅊㅊ", "ㅈㅅ", "ㅅㄱ", "ㅇㅈ", "ㄴㄴ", "ㅇㅇ"}
+)
+
+
+def _is_emoji_only(text: str) -> bool:
+    """Check if message consists solely of emoji characters."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    cleaned = EMOJI_PATTERN.sub("", stripped).strip()
+    return len(cleaned) == 0
+
+
+def is_noise(text: str) -> bool:
+    """Return True if message carries no meaningful information."""
+    stripped = text.strip().lower()
+    if not stripped:
+        return True
+    if _is_emoji_only(stripped):
+        return True
+    if JAMO_NOISE.match(stripped):
+        return True
+    if re.match(r"^[ㄱ-ㅎㅏ-ㅣ]+$", stripped) and len(stripped) <= 8:
+        return True
+    if stripped in SHORT_INTERJECTIONS:
+        return True
+    if stripped in JAMO_ABBREV:
+        return True
+    no_emoji = EMOJI_PATTERN.sub("", stripped).strip()
+    if len(no_emoji) <= 1 and len(stripped) > len(no_emoji):
+        return True
+    return False
+
+
+def classify_noise(messages: list[dict]) -> list[dict]:
+    """Step 5: Remove noise/reaction-only messages."""
+    return [m for m in messages if not is_noise(m["message"])]
+
+
+BOT_SENDERS = frozenset({"바이브랩스 랩장"})
+BOT_KEYWORDS = re.compile(r"하이라이트|중요\s*정보|주요\s*소식")
+BOT_SEPARATORS = re.compile(r"={4,}|-{4,}")
+
+
+def _is_bot_summary(m: dict) -> bool:
+    """Detect structured bot-generated summary messages."""
+    if m["user"] not in BOT_SENDERS:
+        return False
+    text = m["message"]
+    if len(text) < 100:
+        return False
+    return len(BOT_SEPARATORS.findall(text)) >= 2 and bool(BOT_KEYWORDS.search(text))
+
+
+def extract_bot_summaries(messages: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Step 6: Separate bot summary messages from regular content."""
+    content: list[dict] = []
+    bot_summaries: list[dict] = []
+    for m in messages:
+        (bot_summaries if _is_bot_summary(m) else content).append(m)
+    return content, bot_summaries
+
+
+DEDUP_GAP = timedelta(minutes=5)
+
+
+def deduplicate(messages: list[dict]) -> list[dict]:
+    """Step 7: Remove consecutive duplicate messages from the same user."""
+    if not messages:
+        return []
+    result = [messages[0]]
+    for m in messages[1:]:
+        is_dup = False
+        if not URL_PATTERN.search(m["message"]):
+            for j in range(len(result) - 1, -1, -1):
+                prev = result[j]
+                time_gap = _parse_dt(m["date"]) - _parse_dt(prev["date"][:19])
+                if time_gap > DEDUP_GAP:
+                    break
+                if prev["user"] != m["user"]:
+                    break
+                if prev["user"] == m["user"] and prev["message"] == m["message"]:
+                    is_dup = True
+                    break
+        if not is_dup:
+            result.append(m)
     return result
