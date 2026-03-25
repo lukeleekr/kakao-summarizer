@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
@@ -14,16 +16,20 @@ def parse_csv(source: TextIO) -> list[dict]:
     reader = csv.reader(source)
     header = next(reader)
     if header != ["Date", "User", "Message"]:
-        raise ValueError(f"Unexpected CSV header: {header}. Expected: Date,User,Message")
+        raise ValueError(
+            f"Unexpected CSV header: {header}. Expected: Date,User,Message"
+        )
     messages = []
     for row in reader:
         if len(row) < 3:
             continue
-        messages.append({
-            "date": row[0].strip(),
-            "user": row[1].strip(),
-            "message": row[2],
-        })
+        messages.append(
+            {
+                "date": row[0].strip(),
+                "user": row[1].strip(),
+                "message": row[2],
+            }
+        )
     return messages
 
 
@@ -48,8 +54,10 @@ def filter_by_date(
     date_to: str | None = None,
 ) -> list[dict]:
     """Filter messages by single date or date range (YYYY-MM-DD)."""
+
     def msg_date(m: dict) -> str:
         return m["date"][:10]
+
     if date_str:
         return [m for m in messages if msg_date(m) == date_str]
     if date_from and date_to:
@@ -61,3 +69,65 @@ def get_date_range(messages: list[dict]) -> tuple[str, str]:
     """Return (first_date, last_date) from message list."""
     dates = [m["date"][:10] for m in messages]
     return min(dates), max(dates)
+
+
+# ---------------------------------------------------------------------------
+# Task 3: System message removal and text normalization
+# ---------------------------------------------------------------------------
+
+SYSTEM_MSG_PATTERNS: list[re.Pattern] = [
+    re.compile(r"^사진(\s*\d+장)?$"),
+    re.compile(r"^동영상$"),
+    re.compile(r"^이모티콘$"),
+    re.compile(r"^음성메시지$"),
+    re.compile(r"^지도$"),
+    re.compile(r"^연락처$"),
+    re.compile(r"^파일\s*:"),
+    re.compile(r"^.+님이\s*(나갔|들어왔)습니다\.$"),
+    re.compile(r"^삭제된 메시지입니다$"),
+]
+
+
+def remove_system_messages(messages: list[dict]) -> list[dict]:
+    """Step 1: Remove system/media placeholder messages."""
+    result = []
+    for m in messages:
+        text = m["message"].strip()
+        if any(p.search(text) for p in SYSTEM_MSG_PATTERNS):
+            continue
+        result.append(m)
+    return result
+
+
+_FULLWIDTH_OFFSET = 0xFEE0
+_FULLWIDTH_TRANS = str.maketrans(
+    {chr(c): chr(c - _FULLWIDTH_OFFSET) for c in range(0xFF01, 0xFF5F)}
+)
+
+
+def normalize_text(text: str) -> str:
+    """Step 2: Normalize whitespace, compress repeated jamo, full-width -> half-width.
+
+    Full-width Latin/digits (U+FF01–U+FF5E) are mapped to ASCII via a targeted
+    translation table instead of NFKC, because NFKC remaps standalone Hangul
+    compatibility jamo (U+314x) to choseong codepoints (U+11xx), which breaks
+    jamo compression and the noise-detection regexes downstream.
+    """
+    # Full-width Latin/punctuation -> ASCII (targeted, does not touch Korean)
+    text = text.translate(_FULLWIDTH_TRANS)
+    # Compress repeated jamo (operates on U+314x compatibility jamo)
+    text = re.sub(r"(ㅋ){3,}", "ㅋㅋ", text)
+    text = re.sub(r"(ㅎ){3,}", "ㅎㅎ", text)
+    text = re.sub(r"(ㅠ){3,}", "ㅠㅠ", text)
+    text = re.sub(r"(ㄷ){3,}", "ㄷㄷ", text)
+    text = re.sub(r"(ㅇ){3,}", "ㅇㅇ", text)
+    text = re.sub(r"(ㄴ){3,}", "ㄴㄴ", text)
+    # Normalize horizontal whitespace (preserve newlines)
+    text = re.sub(r"[^\S\n]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
+
+
+def normalize_messages(messages: list[dict]) -> list[dict]:
+    """Apply normalization to all message texts."""
+    return [{**m, "message": normalize_text(m["message"])} for m in messages]
