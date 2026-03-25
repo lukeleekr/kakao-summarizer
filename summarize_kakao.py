@@ -315,3 +315,43 @@ def deduplicate(messages: list[dict]) -> list[dict]:
         if not is_dup:
             result.append(m)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Full pipeline + token estimation
+# ---------------------------------------------------------------------------
+
+
+def preprocess(messages: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Run full 7-step preprocessing pipeline. Returns (content, bot_summaries)."""
+    msgs = remove_system_messages(messages)
+    msgs = normalize_messages(msgs)
+    msgs = stitch_messages(msgs)
+    msgs = pair_url_commentary(msgs)
+    msgs = classify_noise(msgs)
+    content, bot_summaries = extract_bot_summaries(msgs)
+    content = deduplicate(content)
+    return content, bot_summaries
+
+
+def estimate_tokens(text: str) -> int:
+    """Estimate token count. Korean: ~1.5 tok/char, ASCII: ~0.25 tok/char, URLs: 30 flat."""
+    urls = URL_PATTERN.findall(text)
+    url_tokens = len(urls) * 30
+    text_no_urls = URL_PATTERN.sub("", text)
+    korean_chars = sum(
+        1
+        for c in text_no_urls
+        if "\uac00" <= c <= "\ud7af" or "\u3131" <= c <= "\u318e"
+    )
+    ascii_chars = sum(1 for c in text_no_urls if c.isascii() and not c.isspace())
+    return int(korean_chars * 1.5 + ascii_chars * 0.25 + url_tokens)
+
+
+def format_messages_for_llm(messages: list[dict]) -> str:
+    """Format preprocessed messages as readable text for LLM input."""
+    lines = []
+    for m in messages:
+        time_str = m["date"][11:16]
+        lines.append(f"[{time_str}] {m['user']}: {m['message']}")
+    return "\n".join(lines)

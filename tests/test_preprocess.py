@@ -1,10 +1,12 @@
 """Tests for preprocessing pipeline."""
+
 from conftest import SAMPLE_CSV, SAMPLE_BOT_SUMMARY
 import io
 
 
 def test_parse_csv_returns_list_of_dicts():
     from summarize_kakao import parse_csv
+
     messages = parse_csv(io.StringIO(SAMPLE_CSV))
     assert len(messages) > 0
     assert all("date" in m and "user" in m and "message" in m for m in messages)
@@ -12,6 +14,7 @@ def test_parse_csv_returns_list_of_dicts():
 
 def test_parse_csv_handles_multiline_message():
     from summarize_kakao import parse_csv
+
     messages = parse_csv(io.StringIO(SAMPLE_BOT_SUMMARY))
     assert len(messages) == 1
     assert "하이라이트" in messages[0]["message"]
@@ -20,6 +23,7 @@ def test_parse_csv_handles_multiline_message():
 
 def test_filter_by_date_single():
     from summarize_kakao import parse_csv, filter_by_date
+
     messages = parse_csv(io.StringIO(SAMPLE_CSV))
     filtered = filter_by_date(messages, date_str="2026-03-24")
     assert len(filtered) == len(messages)
@@ -27,6 +31,7 @@ def test_filter_by_date_single():
 
 def test_filter_by_date_range():
     from summarize_kakao import parse_csv, filter_by_date
+
     messages = parse_csv(io.StringIO(SAMPLE_CSV))
     filtered = filter_by_date(messages, date_from="2026-03-24", date_to="2026-03-24")
     assert len(filtered) == len(messages)
@@ -34,6 +39,7 @@ def test_filter_by_date_range():
 
 def test_filter_by_date_no_match():
     from summarize_kakao import parse_csv, filter_by_date
+
     messages = parse_csv(io.StringIO(SAMPLE_CSV))
     filtered = filter_by_date(messages, date_str="2025-01-01")
     assert len(filtered) == 0
@@ -41,12 +47,14 @@ def test_filter_by_date_no_match():
 
 def test_parse_csv_file_path(sample_csv_path):
     from summarize_kakao import parse_csv_file
+
     messages = parse_csv_file(str(sample_csv_path))
     assert len(messages) > 0
 
 
 def test_get_date_range():
     from summarize_kakao import parse_csv, get_date_range
+
     messages = parse_csv(io.StringIO(SAMPLE_CSV))
     first, last = get_date_range(messages)
     assert first == "2026-03-24"
@@ -56,6 +64,7 @@ def test_get_date_range():
 # Task 3 tests
 def test_remove_system_messages():
     from summarize_kakao import remove_system_messages
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "hello"},
         {"date": "2026-03-24 00:02:00", "user": "B", "message": "사진"},
@@ -77,6 +86,7 @@ def test_remove_system_messages():
 
 def test_normalize_text():
     from summarize_kakao import normalize_text
+
     assert normalize_text("ㅋㅋㅋㅋㅋ") == "ㅋㅋ"
     assert normalize_text("ㅎㅎㅎㅎ") == "ㅎㅎ"
     assert normalize_text("ㅠㅠㅠㅠ") == "ㅠㅠ"
@@ -88,6 +98,7 @@ def test_normalize_text():
 # Task 4 tests
 def test_stitch_same_user_consecutive():
     from summarize_kakao import stitch_messages
+
     messages = [
         {"date": "2026-03-24 00:01:44", "user": "A", "message": "보안이 엄격한 곳에서"},
         {"date": "2026-03-24 00:01:51", "user": "A", "message": "허락하는게"},
@@ -102,6 +113,7 @@ def test_stitch_same_user_consecutive():
 
 def test_stitch_breaks_on_different_user():
     from summarize_kakao import stitch_messages
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "first"},
         {"date": "2026-03-24 00:01:10", "user": "B", "message": "reply"},
@@ -113,6 +125,7 @@ def test_stitch_breaks_on_different_user():
 
 def test_stitch_breaks_on_time_gap():
     from summarize_kakao import stitch_messages
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "first"},
         {"date": "2026-03-24 00:05:00", "user": "A", "message": "second"},
@@ -123,9 +136,18 @@ def test_stitch_breaks_on_time_gap():
 
 def test_pair_url_with_commentary():
     from summarize_kakao import pair_url_commentary
+
     messages = [
-        {"date": "2026-03-24 04:43:58", "user": "겟프리", "message": "https://youtube.com/shorts/abc"},
-        {"date": "2026-03-24 04:44:09", "user": "겟프리", "message": "이거 AI 로 만든 영상입니다"},
+        {
+            "date": "2026-03-24 04:43:58",
+            "user": "겟프리",
+            "message": "https://youtube.com/shorts/abc",
+        },
+        {
+            "date": "2026-03-24 04:44:09",
+            "user": "겟프리",
+            "message": "이거 AI 로 만든 영상입니다",
+        },
     ]
     result = pair_url_commentary(messages)
     assert len(result) == 1
@@ -135,6 +157,7 @@ def test_pair_url_with_commentary():
 
 def test_pair_url_no_merge_different_user():
     from summarize_kakao import pair_url_commentary
+
     messages = [
         {"date": "2026-03-24 04:43:58", "user": "A", "message": "https://example.com"},
         {"date": "2026-03-24 04:44:09", "user": "B", "message": "interesting"},
@@ -146,6 +169,7 @@ def test_pair_url_no_merge_different_user():
 # Task 5 tests
 def test_is_noise_catches_reactions():
     from summarize_kakao import is_noise
+
     assert is_noise("ㅋㅋ") is True
     assert is_noise("ㅎㅎ") is True
     assert is_noise("ㄷㄷ") is True
@@ -166,6 +190,7 @@ def test_is_noise_catches_reactions():
 
 def test_is_noise_preserves_meaningful():
     from summarize_kakao import is_noise
+
     assert is_noise("Claude macOS 출시됐대요") is False
     assert is_noise("https://example.com") is False
     assert is_noise("네, 그 방법이 맞아요") is False
@@ -174,6 +199,7 @@ def test_is_noise_preserves_meaningful():
 
 def test_classify_noise():
     from summarize_kakao import classify_noise
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "AI 뉴스입니다"},
         {"date": "2026-03-24 00:01:10", "user": "B", "message": "ㅋㅋ"},
@@ -190,6 +216,7 @@ def test_extract_bot_summaries():
     from summarize_kakao import extract_bot_summaries, parse_csv
     import io
     from conftest import SAMPLE_BOT_SUMMARY
+
     messages = parse_csv(io.StringIO(SAMPLE_BOT_SUMMARY))
     content, bot_summaries = extract_bot_summaries(messages)
     assert len(content) == 0
@@ -199,9 +226,14 @@ def test_extract_bot_summaries():
 
 def test_extract_bot_summaries_keeps_short_messages():
     from summarize_kakao import extract_bot_summaries
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "바이브랩스 랩장", "message": "ㅎㅎ"},
-        {"date": "2026-03-24 00:02:00", "user": "바이브랩스 랩장", "message": "네 맞습니다"},
+        {
+            "date": "2026-03-24 00:02:00",
+            "user": "바이브랩스 랩장",
+            "message": "네 맞습니다",
+        },
     ]
     content, bot_summaries = extract_bot_summaries(messages)
     assert len(content) == 2
@@ -210,6 +242,7 @@ def test_extract_bot_summaries_keeps_short_messages():
 
 def test_deduplicate():
     from summarize_kakao import deduplicate
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "hello"},
         {"date": "2026-03-24 00:02:00", "user": "A", "message": "hello"},
@@ -221,6 +254,7 @@ def test_deduplicate():
 
 def test_deduplicate_keeps_if_intervening_reply():
     from summarize_kakao import deduplicate
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "hello"},
         {"date": "2026-03-24 00:02:00", "user": "B", "message": "hi"},
@@ -232,9 +266,47 @@ def test_deduplicate_keeps_if_intervening_reply():
 
 def test_deduplicate_keeps_urls():
     from summarize_kakao import deduplicate
+
     messages = [
         {"date": "2026-03-24 00:01:00", "user": "A", "message": "https://example.com"},
         {"date": "2026-03-24 00:02:00", "user": "A", "message": "https://example.com"},
     ]
     result = deduplicate(messages)
     assert len(result) == 2
+
+
+# Task 6 tests
+def test_preprocess_full_pipeline():
+    from summarize_kakao import parse_csv, preprocess, is_noise
+    import io
+    from conftest import SAMPLE_CSV
+
+    messages = parse_csv(io.StringIO(SAMPLE_CSV))
+    content, bot_summaries = preprocess(messages)
+    assert len(content) > 0
+    assert all(not is_noise(m["message"]) for m in content)
+
+
+def test_estimate_tokens():
+    from summarize_kakao import estimate_tokens
+
+    assert 10 < estimate_tokens("안녕하세요 테스트입니다") < 30
+    assert 2 < estimate_tokens("hello world test") < 10
+    assert estimate_tokens("https://example.com/very/long/path?q=test") == 30
+
+
+def test_format_messages_for_llm():
+    from summarize_kakao import format_messages_for_llm
+
+    messages = [
+        {
+            "date": "2026-03-24 10:30:00",
+            "user": "허인범",
+            "message": "Claude 출시 https://example.com",
+        },
+        {"date": "2026-03-24 10:31:00", "user": "코린이", "message": "대박이네요"},
+    ]
+    text = format_messages_for_llm(messages)
+    assert "[10:30] 허인범:" in text
+    assert "Claude 출시" in text
+    assert "[10:31] 코린이:" in text
