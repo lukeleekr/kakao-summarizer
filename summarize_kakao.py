@@ -465,3 +465,135 @@ def summarize(
     if verbose:
         print("Merging partial summaries...")
     return call_llm(system_prompt, merge_prompt, model=model, num_ctx=num_ctx)
+
+
+# ---------------------------------------------------------------------------
+# Task 9: CLI entry point + output
+# ---------------------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments."""
+    parser = argparse.ArgumentParser(
+        description="Summarize KakaoTalk group chat into structured markdown digest"
+    )
+    parser.add_argument("--file", required=True, help="Path to KakaoTalk CSV export")
+    date_group = parser.add_mutually_exclusive_group()
+    date_group.add_argument("--date", help="Single date (YYYY-MM-DD, default: today)")
+    date_group.add_argument("--date-from", help="Range start (YYYY-MM-DD)")
+    parser.add_argument(
+        "--date-to", help="Range end (YYYY-MM-DD, requires --date-from)"
+    )
+    parser.add_argument("--output", default="./output/", help="Output directory")
+    parser.add_argument("--model", default="qwen3.5:35b", help="Ollama model name")
+    parser.add_argument(
+        "--num-ctx", type=int, default=65536, help="Ollama context window size"
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Print preprocessing stats"
+    )
+    args = parser.parse_args(argv)
+    if args.date_from and not args.date_to:
+        parser.error("--date-from requires --date-to")
+    if args.date_to and not args.date_from:
+        parser.error("--date-to requires --date-from")
+    return args
+
+
+def make_output_filename(date_start: str, date_end: str | None = None) -> str:
+    """Generate output filename."""
+    if date_end and date_end != date_start:
+        return f"AI_trend_summary_{date_start}~{date_end}.md"
+    return f"AI_trend_summary_{date_start}.md"
+
+
+def validate_output(text: str) -> bool:
+    """Check if LLM output is well-formed."""
+    if len(text) < 500:
+        return False
+    if not re.search(r"##\s+\d+\.", text):
+        return False
+    return True
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Main entry point."""
+    args = parse_args(argv)
+    if not args.date and not args.date_from:
+        args.date = datetime.now().strftime("%Y-%m-%d")
+
+    print(f"Reading {args.file}...")
+    try:
+        all_messages = parse_csv_file(args.file)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.date:
+        messages = filter_by_date(all_messages, date_str=args.date)
+        date_label = args.date.replace("-", ".")
+        date_start, date_end = args.date, None
+    else:
+        messages = filter_by_date(
+            all_messages, date_from=args.date_from, date_to=args.date_to
+        )
+        date_label = (
+            f"{args.date_from.replace('-', '.')}~{args.date_to.replace('-', '.')}"
+        )
+        date_start, date_end = args.date_from, args.date_to
+
+    if not messages:
+        first, last = get_date_range(all_messages)
+        print(
+            f"Error: No messages found for {date_label}. Available range: {first} to {last}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    print(f"Found {len(messages)} messages for {date_label}")
+    content, bot_summaries = preprocess(messages)
+    print(
+        f"After preprocessing: {len(content)} content messages, {len(bot_summaries)} bot summaries"
+    )
+
+    # Check Ollama is running and model is available
+    try:
+        models = ollama.list()
+    except Exception:
+        print("Error: Ollama is not running. Start with: ollama serve", file=sys.stderr)
+        sys.exit(1)
+    available = [m.model for m in models.models] if models.models else []
+    if not any(m == args.model or m.startswith(args.model + ":") for m in available):
+        print(
+            f"Error: Model {args.model} not found. Run: ollama pull {args.model}",
+            file=sys.stderr,
+        )
+        print(f"Available models: {', '.join(available)}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Generating summary with {args.model}...")
+    result = summarize(
+        content=content,
+        bot_summaries=bot_summaries,
+        date_label=date_label,
+        model=args.model,
+        num_ctx=args.num_ctx,
+        verbose=args.verbose,
+    )
+
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filename = make_output_filename(date_start, date_end)
+    output_path = output_dir / filename
+
+    if not validate_output(result):
+        raw_path = output_dir / filename.replace(".md", "_raw.md")
+        raw_path.write_text(result, encoding="utf-8")
+        print(f"Warning: LLM output appears malformed. Raw output saved to {raw_path}")
+
+    output_path.write_text(result, encoding="utf-8")
+    print(f"Summary saved to {output_path}")
+
+
+if __name__ == "__main__":
+    main()
