@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import io
 import re
+import sys
 import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TextIO
+
+import ollama
 
 
 # ---------------------------------------------------------------------------
@@ -355,3 +359,109 @@ def format_messages_for_llm(messages: list[dict]) -> str:
         time_str = m["date"][11:16]
         lines.append(f"[{time_str}] {m['user']}: {m['message']}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Task 8: LLM integration (Ollama + chunking)
+# ---------------------------------------------------------------------------
+
+
+def build_user_prompt(content_text: str, bot_summary_text: str, date_label: str) -> str:
+    """Build the user prompt with chat content and optional bot summary."""
+    parts = [f"다음은 {date_label} 바이브랩스 카카오톡 채팅 내용입니다.\n"]
+    if bot_summary_text.strip():
+        parts.append(f"## 참고: 봇 요약 (보조 컨텍스트)\n{bot_summary_text}\n")
+    parts.append(f"## 채팅 내용\n{content_text}\n")
+    parts.append("위 채팅을 분석하여 트렌드 요약을 작성해주세요.")
+    return "\n".join(parts)
+
+
+def call_llm(
+    system_prompt: str,
+    user_prompt: str,
+    model: str = "qwen3.5:35b",
+    num_ctx: int = 65536,
+) -> str:
+    """Call Ollama LLM and return the response text."""
+    response = ollama.chat(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        options={"num_ctx": num_ctx},
+    )
+    return response.message.content
+
+
+def chunk_messages_by_time(messages: list[dict], n_chunks: int = 3) -> list[list[dict]]:
+    """Split messages into N roughly equal time-based chunks."""
+    if not messages:
+        return []
+    times = [_parse_dt(m["date"]) for m in messages]
+    t_min, t_max = min(times), max(times)
+    span = (t_max - t_min) / n_chunks
+    if span.total_seconds() == 0:
+        return [messages]
+    chunks: list[list[dict]] = [[] for _ in range(n_chunks)]
+    for m, t in zip(messages, times):
+        idx = min(int((t - t_min) / span), n_chunks - 1)
+        chunks[idx].append(m)
+    return [c for c in chunks if c]
+
+
+def summarize(
+    content: list[dict],
+    bot_summaries: list[dict],
+    date_label: str,
+    model: str = "qwen3.5:35b",
+    num_ctx: int = 65536,
+    prompt_template_path: str = "prompt_template.txt",
+    verbose: bool = False,
+) -> str:
+    """Run summarization: single-pass or chunked fallback."""
+    system_prompt = Path(prompt_template_path).read_text(encoding="utf-8")
+    content_text = format_messages_for_llm(content)
+    bot_text = "\n---\n".join(m["message"][:1000] for m in bot_summaries[:3])
+    total_tokens = estimate_tokens(content_text) + estimate_tokens(bot_text)
+
+    if verbose:
+        print(f"Content messages: {len(content)}")
+        print(f"Bot summaries: {len(bot_summaries)}")
+        print(f"Estimated tokens: {total_tokens}")
+
+    if total_tokens <= 50_000:
+        user_prompt = build_user_prompt(content_text, bot_text, date_label)
+        try:
+            return call_llm(system_prompt, user_prompt, model=model, num_ctx=num_ctx)
+        except Exception as e:
+            if "context length" in str(e).lower():
+                if verbose:
+                    print("Context overflow detected, falling back to chunking...")
+            else:
+                raise
+
+    # Chunked fallback
+    chunks = chunk_messages_by_time(content, n_chunks=3)
+    partial_summaries = []
+    for i, chunk in enumerate(chunks, 1):
+        chunk_text = format_messages_for_llm(chunk)
+        chunk_prompt = build_user_prompt(
+            chunk_text, bot_text if i == 1 else "", date_label
+        )
+        chunk_prompt += f"\n\n(이것은 전체 {len(chunks)}개 파트 중 {i}번째입니다. 토픽과 핵심 논의만 추출해주세요.)"
+        if verbose:
+            print(f"Processing chunk {i}/{len(chunks)} ({len(chunk)} messages)...")
+        partial = call_llm(system_prompt, chunk_prompt, model=model, num_ctx=num_ctx)
+        partial_summaries.append(partial)
+
+    merge_prompt = (
+        f"다음은 {date_label} 바이브랩스 카카오톡 채팅의 파트별 요약입니다.\n\n"
+        + "\n\n---\n\n".join(
+            f"## 파트 {i + 1}\n{s}" for i, s in enumerate(partial_summaries)
+        )
+        + "\n\n위 파트별 요약을 하나의 통합 요약으로 합쳐주세요. 토픽을 통합하고, 중복을 제거하고, 최종 출력 형식에 맞춰 작성해주세요."
+    )
+    if verbose:
+        print("Merging partial summaries...")
+    return call_llm(system_prompt, merge_prompt, model=model, num_ctx=num_ctx)
