@@ -1,7 +1,20 @@
 """Tests for preprocessing pipeline."""
 
-from conftest import SAMPLE_CSV, SAMPLE_BOT_SUMMARY
 import io
+
+from conftest import SAMPLE_CSV, SAMPLE_BOT_SUMMARY
+
+SAMPLE_TXT = """\
+Talk_2026.3.24 10:00-1.txt
+저장한 날짜 : 2026. 3. 24. 오전 10:00
+
+2026년 3월 24일 월요일
+2026. 3. 24. 오전 10:01, 허인범 : Claude macOS 출시됐어요
+2026. 3. 24. 오전 10:01: 허인범님이 들어왔습니다.
+2026. 3. 24. 오후 1:30, 안나타르 : https://youtube.com/shorts/abc
+이건 AI 영상입니다
+2026. 3. 24. 오후 12:00, 박기범 : 정오 메시지
+"""
 
 
 def test_parse_csv_returns_list_of_dicts():
@@ -310,3 +323,93 @@ def test_format_messages_for_llm():
     assert "[10:30] 허인범:" in text
     assert "Claude 출시" in text
     assert "[10:31] 코린이:" in text
+
+
+# TXT parsing tests
+def test_parse_txt_basic():
+    from summarize_kakao import parse_txt
+
+    msgs = parse_txt(io.StringIO(SAMPLE_TXT))
+    assert len(msgs) >= 2
+    assert all("date" in m and "user" in m and "message" in m for m in msgs)
+    assert msgs[0]["user"] == "허인범"
+    assert msgs[0]["message"] == "Claude macOS 출시됐어요"
+
+
+def test_parse_txt_pm_time():
+    from summarize_kakao import parse_txt
+
+    msgs = parse_txt(io.StringIO(SAMPLE_TXT))
+    afternoon = [m for m in msgs if m["user"] == "안나타르"]
+    assert len(afternoon) == 1
+    assert afternoon[0]["date"].startswith("2026-03-24 13:30")
+
+
+def test_parse_txt_noon():
+    from summarize_kakao import parse_txt
+
+    msgs = parse_txt(io.StringIO(SAMPLE_TXT))
+    noon = [m for m in msgs if m["user"] == "박기범"]
+    assert len(noon) == 1
+    assert noon[0]["date"].startswith("2026-03-24 12:00")
+
+
+def test_parse_txt_multiline():
+    from summarize_kakao import parse_txt
+
+    msgs = parse_txt(io.StringIO(SAMPLE_TXT))
+    url_msg = [m for m in msgs if m["user"] == "안나타르"]
+    assert len(url_msg) == 1
+    assert "AI 영상입니다" in url_msg[0]["message"]
+
+
+def test_parse_txt_skips_system_lines():
+    from summarize_kakao import parse_txt
+
+    msgs = parse_txt(io.StringIO(SAMPLE_TXT))
+    users = [m["user"] for m in msgs]
+    assert "허인범님이 들어왔습니다." not in users
+
+
+def test_parse_zip_file(tmp_path):
+    from summarize_kakao import parse_zip_file
+    import zipfile as zf
+
+    zip_path = tmp_path / "chat.zip"
+    # Two TXT files — second starts where first ends (same message = dedup)
+    txt1 = "2026. 3. 24. 오전 10:01, A : 첫번째 메시지\n"
+    txt2 = "2026. 3. 24. 오전 10:01, A : 첫번째 메시지\n2026. 3. 24. 오전 10:02, B : 두번째 메시지\n"
+    with zf.ZipFile(zip_path, "w") as z:
+        z.writestr("part1.txt", txt1.encode("utf-8"))
+        z.writestr("part2.txt", txt2.encode("utf-8"))
+
+    msgs = parse_zip_file(str(zip_path))
+    assert len(msgs) == 2
+    assert msgs[0]["user"] == "A"
+    assert msgs[1]["user"] == "B"
+
+
+def test_load_input_file_csv(sample_csv_path):
+    from summarize_kakao import load_input_file
+
+    msgs = load_input_file(str(sample_csv_path))
+    assert len(msgs) > 0
+
+
+def test_load_input_file_txt(tmp_path):
+    from summarize_kakao import load_input_file
+
+    p = tmp_path / "chat.txt"
+    p.write_text("2026. 3. 24. 오전 10:01, 허인범 : 안녕하세요\n", encoding="utf-8")
+    msgs = load_input_file(str(p))
+    assert len(msgs) == 1
+
+
+def test_load_input_file_unsupported(tmp_path):
+    import pytest
+    from summarize_kakao import load_input_file
+
+    p = tmp_path / "chat.json"
+    p.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsupported file type"):
+        load_input_file(str(p))

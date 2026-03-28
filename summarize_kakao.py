@@ -1,4 +1,4 @@
-"""KakaoTalk group chat summarizer — generates structured markdown digests."""
+"""KakaoTalk group chat summarizer — generates structured HTML digests."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ import csv
 import io
 import re
 import sys
-import unicodedata
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 
+import markdown as _md
 import ollama
 
 
@@ -81,6 +82,135 @@ def get_date_range(messages: list[dict]) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# Task 2b: TXT parsing (KakaoTalk native export format)
+# ---------------------------------------------------------------------------
+
+_TXT_MSG_RE = re.compile(
+    r"^(\d{4})\.\s+(\d{1,2})\.\s+(\d{1,2})\.\s+(오전|오후)\s+(\d{1,2}):(\d{2}),\s+(.+?)\s*:\s*(.*)"
+)
+_TXT_SYS_RE = re.compile(
+    r"^(\d{4})\.\s+(\d{1,2})\.\s+(\d{1,2})\.\s+(오전|오후)\s+(\d{1,2}):(\d{2}):\s*(.*)"
+)
+_TXT_DAY_RE = re.compile(r"^\d{4}년 \d+월 \d+일")
+_TXT_HEADER_RE = re.compile(r"^(Talk_|저장한 날짜)")
+
+
+def _parse_korean_time(ampm: str, hour: int, minute: int) -> tuple[int, int]:
+    """Convert Korean AM/PM hour to 24-hour format."""
+    if ampm == "오전":
+        return (0 if hour == 12 else hour), minute
+    return hour if hour == 12 else hour + 12, minute
+
+
+def parse_txt(source: TextIO) -> list[dict]:
+    """Parse KakaoTalk TXT export into list of message dicts."""
+    messages: list[dict] = []
+    current: dict | None = None
+
+    for raw_line in source:
+        line = raw_line.rstrip("\n").lstrip("\ufeff")
+
+        msg_m = _TXT_MSG_RE.match(line)
+        if msg_m:
+            if current:
+                messages.append(current)
+            year, month, day, ampm, hour, minute, user, text = msg_m.groups()
+            h, m = _parse_korean_time(ampm, int(hour), int(minute))
+            dt = f"{year}-{int(month):02d}-{int(day):02d} {h:02d}:{m:02d}:00"
+            current = {"date": dt, "user": user.strip(), "message": text}
+            continue
+
+        if _TXT_SYS_RE.match(line):
+            if current:
+                messages.append(current)
+                current = None
+            continue
+
+        if current is None:
+            continue
+        stripped = line.strip()
+        if (
+            not stripped
+            or _TXT_DAY_RE.match(stripped)
+            or _TXT_HEADER_RE.match(stripped)
+        ):
+            continue
+        current = {**current, "message": current["message"] + "\n" + stripped}
+
+    if current:
+        messages.append(current)
+    return messages
+
+
+def parse_txt_file(file_path: str) -> list[dict]:
+    """Parse TXT file with encoding fallback."""
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    for encoding in ("utf-8-sig", "utf-8", "euc-kr"):
+        try:
+            with open(path, encoding=encoding) as f:
+                return parse_txt(f)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"Cannot decode {file_path} with utf-8-sig, utf-8, or euc-kr")
+
+
+def parse_zip_file(file_path: str) -> list[dict]:
+    """Extract and parse all TXT/CSV files from a ZIP archive, sorted by name."""
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+
+    all_messages: list[dict] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        names = sorted(n for n in zf.namelist() if n.lower().endswith((".txt", ".csv")))
+        if not names:
+            raise ValueError(f"No .txt or .csv files found in {file_path}")
+        for name in names:
+            data = zf.read(name)
+            text: str | None = None
+            for enc in ("utf-8-sig", "utf-8", "euc-kr"):
+                try:
+                    text = data.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                continue
+            if name.lower().endswith(".csv"):
+                msgs = parse_csv(io.StringIO(text))
+            else:
+                msgs = parse_txt(io.StringIO(text))
+            all_messages.extend(msgs)
+
+    all_messages.sort(key=lambda m: m["date"])
+    seen: set[tuple] = set()
+    result: list[dict] = []
+    for m in all_messages:
+        key = (m["date"], m["user"], m["message"])
+        if key not in seen:
+            seen.add(key)
+            result.append(m)
+    return result
+
+
+def load_input_file(file_path: str) -> list[dict]:
+    """Auto-detect file type (CSV/TXT/ZIP) and parse into message dicts."""
+    suffix = Path(file_path).suffix.lower()
+    if suffix == ".zip":
+        return parse_zip_file(file_path)
+    elif suffix == ".csv":
+        return parse_csv_file(file_path)
+    elif suffix == ".txt":
+        return parse_txt_file(file_path)
+    else:
+        raise ValueError(
+            f"Unsupported file type: {suffix}. Expected .csv, .txt, or .zip"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Task 3: System message removal and text normalization
 # ---------------------------------------------------------------------------
 
@@ -122,16 +252,13 @@ def normalize_text(text: str) -> str:
     compatibility jamo (U+314x) to choseong codepoints (U+11xx), which breaks
     jamo compression and the noise-detection regexes downstream.
     """
-    # Full-width Latin/punctuation -> ASCII (targeted, does not touch Korean)
     text = text.translate(_FULLWIDTH_TRANS)
-    # Compress repeated jamo (operates on U+314x compatibility jamo)
     text = re.sub(r"(ㅋ){3,}", "ㅋㅋ", text)
     text = re.sub(r"(ㅎ){3,}", "ㅎㅎ", text)
     text = re.sub(r"(ㅠ){3,}", "ㅠㅠ", text)
     text = re.sub(r"(ㄷ){3,}", "ㄷㄷ", text)
     text = re.sub(r"(ㅇ){3,}", "ㅇㅇ", text)
     text = re.sub(r"(ㄴ){3,}", "ㄴㄴ", text)
-    # Normalize horizontal whitespace (preserve newlines)
     text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
@@ -362,6 +489,116 @@ def format_messages_for_llm(messages: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Task 7: HTML output generation
+# ---------------------------------------------------------------------------
+
+_HTML_TEMPLATE = """\
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{title}</title>
+  <style>
+    *, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR",
+                   "Apple SD Gothic Neo", sans-serif;
+      background: #0d1117;
+      color: #c9d1d9;
+      line-height: 1.75;
+      padding: 2.5rem 1rem 4rem;
+    }}
+    .container {{ max-width: 820px; margin: 0 auto; }}
+    h1 {{
+      font-size: 1.65rem;
+      font-weight: 700;
+      color: #f0f6fc;
+      border-bottom: 2px solid #1f6feb;
+      padding-bottom: 0.6rem;
+      margin-bottom: 0.4rem;
+    }}
+    .meta {{
+      font-size: 0.8rem;
+      color: #484f58;
+      margin-bottom: 2rem;
+    }}
+    h2 {{
+      font-size: 1.1rem;
+      font-weight: 600;
+      color: #79c0ff;
+      background: rgba(31, 111, 235, 0.08);
+      border-left: 3px solid #1f6feb;
+      padding: 0.55rem 0.9rem;
+      margin-top: 2.5rem;
+      margin-bottom: 0.8rem;
+      border-radius: 0 6px 6px 0;
+    }}
+    h3 {{
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: #d2a8ff;
+      margin-top: 1.4rem;
+      margin-bottom: 0.4rem;
+    }}
+    p {{ margin: 0.6rem 0; color: #c9d1d9; }}
+    ul {{ margin: 0.5rem 0 0.5rem 1.3rem; }}
+    li {{ margin: 0.45rem 0; color: #c9d1d9; line-height: 1.65; }}
+    li p {{ margin: 0; }}
+    blockquote {{
+      border-left: 3px solid #6e40c9;
+      padding: 0.45rem 0.9rem;
+      margin: 0.8rem 0;
+      background: rgba(110, 64, 201, 0.08);
+      border-radius: 0 6px 6px 0;
+      color: #d2a8ff;
+      font-size: 0.93rem;
+    }}
+    a {{
+      color: #58a6ff;
+      text-decoration: none;
+      border-bottom: 1px solid rgba(88, 166, 255, 0.3);
+      transition: border-color 0.15s;
+    }}
+    a:hover {{ border-color: #58a6ff; color: #79c0ff; }}
+    code {{
+      background: rgba(110, 64, 201, 0.18);
+      padding: 0.1em 0.4em;
+      border-radius: 4px;
+      font-size: 0.88em;
+      color: #d2a8ff;
+      font-family: "JetBrains Mono", "Fira Code", "SF Mono", monospace;
+    }}
+    strong {{ color: #f0f6fc; }}
+    em {{ color: #8b949e; font-style: normal; }}
+    hr {{
+      border: none;
+      border-top: 1px solid #21262d;
+      margin: 2.5rem 0;
+    }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <p class="meta">{meta}</p>
+    {content}
+  </div>
+</body>
+</html>"""
+
+
+def markdown_to_html(
+    md_text: str, title: str = "AI 커뮤니티 요약", meta: str = ""
+) -> str:
+    """Convert markdown summary to a styled HTML document."""
+    html_content = _md.markdown(
+        md_text,
+        extensions=["extra"],
+    )
+    return _HTML_TEMPLATE.format(title=title, meta=meta, content=html_content)
+
+
+# ---------------------------------------------------------------------------
 # Task 8: LLM integration (Ollama + chunking)
 # ---------------------------------------------------------------------------
 
@@ -391,7 +628,7 @@ def call_llm(
         ],
         options={"num_ctx": num_ctx},
     )
-    return response.message.content
+    return response.message.content or ""
 
 
 def chunk_messages_by_time(messages: list[dict], n_chunks: int = 3) -> list[list[dict]]:
@@ -475,9 +712,11 @@ def summarize(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(
-        description="Summarize KakaoTalk group chat into structured markdown digest"
+        description="Summarize KakaoTalk group chat into structured HTML digest"
     )
-    parser.add_argument("--file", required=True, help="Path to KakaoTalk CSV export")
+    parser.add_argument(
+        "--file", required=True, help="Path to KakaoTalk export (CSV, TXT, or ZIP)"
+    )
     date_group = parser.add_mutually_exclusive_group()
     date_group.add_argument("--date", help="Single date (YYYY-MM-DD, default: today)")
     date_group.add_argument("--date-from", help="Range start (YYYY-MM-DD)")
@@ -500,11 +739,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def make_output_filename(date_start: str, date_end: str | None = None) -> str:
-    """Generate output filename."""
+def extract_room_name(file_path: str) -> str:
+    """Extract chat room name from input filename (e.g. Kakaotalk_Chat_바이브랩스 -> 바이브랩스)."""
+    stem = Path(file_path).stem
+    m = re.search(r"[Kk]akaotalk_[Cc]hat_(.+)", stem)
+    if m:
+        return m.group(1)
+    return "AI_trend_summary"
+
+
+def make_output_filename(
+    date_start: str,
+    date_end: str | None = None,
+    room_name: str = "AI_trend_summary",
+) -> str:
+    """Generate output filename (.html)."""
     if date_end and date_end != date_start:
-        return f"AI_trend_summary_{date_start}~{date_end}.md"
-    return f"AI_trend_summary_{date_start}.md"
+        return f"{room_name}_{date_start}~{date_end}.html"
+    return f"{room_name}_{date_start}.html"
 
 
 def validate_output(text: str) -> bool:
@@ -524,7 +776,7 @@ def main(argv: list[str] | None = None) -> None:
 
     print(f"Reading {args.file}...")
     try:
-        all_messages = parse_csv_file(args.file)
+        all_messages = load_input_file(args.file)
     except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -556,13 +808,14 @@ def main(argv: list[str] | None = None) -> None:
         f"After preprocessing: {len(content)} content messages, {len(bot_summaries)} bot summaries"
     )
 
-    # Check Ollama is running and model is available
     try:
         models = ollama.list()
     except Exception:
         print("Error: Ollama is not running. Start with: ollama serve", file=sys.stderr)
         sys.exit(1)
-    available = [m.model for m in models.models] if models.models else []
+    available: list[str] = (
+        [m.model for m in models.models if m.model] if models.models else []
+    )
     if not any(m == args.model or m.startswith(args.model + ":") for m in available):
         print(
             f"Error: Model {args.model} not found. Run: ollama pull {args.model}",
@@ -583,15 +836,19 @@ def main(argv: list[str] | None = None) -> None:
 
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
-    filename = make_output_filename(date_start, date_end)
+    room_name = extract_room_name(args.file)
+    filename = make_output_filename(date_start, date_end, room_name)
     output_path = output_dir / filename
 
     if not validate_output(result):
-        raw_path = output_dir / filename.replace(".md", "_raw.md")
+        raw_path = output_dir / filename.replace(".html", "_raw.txt")
         raw_path.write_text(result, encoding="utf-8")
         print(f"Warning: LLM output appears malformed. Raw output saved to {raw_path}")
 
-    output_path.write_text(result, encoding="utf-8")
+    title = f"🧠 {room_name} AI 요약 {date_label}"
+    meta = f"바이브랩스 카카오톡 채팅 분석 | {date_label}"
+    html_output = markdown_to_html(result, title=title, meta=meta)
+    output_path.write_text(html_output, encoding="utf-8")
     print(f"Summary saved to {output_path}")
 
 
