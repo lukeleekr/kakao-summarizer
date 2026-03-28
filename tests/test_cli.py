@@ -40,7 +40,7 @@ def test_parse_args_defaults():
     from summarize_kakao import parse_args
 
     args = parse_args(["--file", "chat.csv"])
-    assert args.model == "qwen3.5:35b"
+    assert args.model is None  # resolved to provider default inside main()
     assert args.num_ctx == 65536
     assert args.output == "./output/"
 

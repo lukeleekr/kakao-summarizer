@@ -1,6 +1,7 @@
 # 카카오톡 채팅 AI 요약기
 
-카카오톡 그룹 채팅 내보내기 파일을 받아, 로컬 LLM(Ollama)으로 구조화된 HTML 요약 다이제스트를 생성하는 Python 스크립트입니다.
+카카오톡 그룹 채팅 내보내기 파일을 받아, LLM으로 구조화된 HTML 요약 다이제스트를 생성하는 Python 스크립트입니다.
+로컬 모델(Ollama)과 클라우드 모델(OpenAI, Anthropic) 모두 지원합니다.
 
 ## 주요 기능
 
@@ -13,29 +14,24 @@
   - 노이즈/반응 메시지 분류 제거
   - 봇 요약 메시지 분리
   - 중복 메시지 제거
-- **로컬 LLM 요약**: Ollama를 통한 단일 패스 또는 청크 폴백 처리
+- **멀티 LLM 제공자**: Ollama (로컬), OpenAI (GPT-4o 등), Anthropic (Claude)
+- **인터랙티브 모드**: `--file` 없이 실행하면 단계별 안내 프롬프트 실행
 - **스타일링된 HTML 출력**: 다크 테마 GitHub 스타일 다이제스트
 
 ## 사전 요구사항
 
 - Python 3.11+
-- [Ollama](https://ollama.com/) 설치 및 실행
-- 요약에 사용할 모델 (기본값: `qwen3.5:35b`)
-
-```bash
-# Ollama 서버 시작
-ollama serve
-
-# 모델 다운로드 (최초 1회)
-ollama pull qwen3.5:35b
-```
+- 아래 중 하나의 LLM 환경:
+  - [Ollama](https://ollama.com/) 설치 및 실행 (로컬, 무료)
+  - OpenAI API 키
+  - Anthropic API 키
 
 ## 설치
 
 ```bash
-git clone https://github.com/lukelee91/kakao-summarizer.git
+git clone https://github.com/lukeleekr/kakao-summarizer.git
 cd kakao-summarizer
-pip install ollama markdown
+pip install -r requirements.txt
 ```
 
 ## 사용법
@@ -44,42 +40,132 @@ pip install ollama markdown
 
 카카오톡 앱 → 채팅방 → 우측 상단 메뉴 → **대화 내보내기** → TXT 또는 ZIP으로 저장
 
-### 기본 실행
+지원 파일 형식:
+- `.txt` — 카카오톡 기본 내보내기 형식
+- `.csv` — 날짜/사용자/메시지 컬럼 형식
+- `.zip` — 위 파일이 담긴 압축 파일
+
+---
+
+### 인터랙티브 모드 (추천)
+
+인수 없이 실행하면 단계별 안내 화면이 나타납니다:
 
 ```bash
-# 오늘 날짜 메시지 요약 (기본값)
-python summarize_kakao.py --file KakaoTalk_Chat_바이브랩스.txt
+python summarize_kakao.py
+```
+
+```
+  카카오톡 채팅 AI 요약기
+
+? 카카오톡 내보내기 파일 경로를 입력하세요 (.csv / .txt / .zip): chat.zip
+? 날짜 범위를 선택하세요:
+  ❯ 오늘 날짜만
+    특정 날짜 하루
+    날짜 범위 (from ~ to)
+    파일 전체 (날짜 필터 없음)
+? LLM 제공자를 선택하세요:
+  ❯ 🖥  Ollama  (로컬, 무료 — ollama 설치 필요)
+    ☁️  OpenAI  (GPT-4o 등, API 키 필요)
+    ☁️  Anthropic  (Claude, API 키 필요)
+```
+
+---
+
+### CLI 모드
+
+```bash
+# 오늘 날짜 메시지 요약 (Ollama 기본값)
+python summarize_kakao.py --file KakaoTalk_Chat_MyGroup.txt
 
 # 특정 날짜 요약
-python summarize_kakao.py --file KakaoTalk_Chat_바이브랩스.zip --date 2026-03-27
+python summarize_kakao.py --file KakaoTalk_Chat_MyGroup.zip --date 2026-03-27
 
 # 날짜 범위 요약
-python summarize_kakao.py --file KakaoTalk_Chat_바이브랩스.zip --date-from 2026-03-01 --date-to 2026-03-31
+python summarize_kakao.py --file KakaoTalk_Chat_MyGroup.zip --date-from 2026-03-01 --date-to 2026-03-31
 
-# ZIP 파일에서 CSV 입력
-python summarize_kakao.py --file KakaoTalk_Chat_바이브랩스.csv --date 2026-03-27
+# CSV 파일 사용
+python summarize_kakao.py --file KakaoTalk_Chat_MyGroup.csv --date 2026-03-27
+
+# OpenAI 사용
+python summarize_kakao.py --file chat.zip --provider openai --model gpt-4o-mini
+
+# Anthropic 사용
+python summarize_kakao.py --file chat.zip --provider anthropic --model claude-haiku-4-5-20251001
 ```
 
 ### 옵션
 
 | 옵션 | 기본값 | 설명 |
 |------|--------|------|
-| `--file` | (필수) | 카카오톡 내보내기 파일 경로 (.csv / .txt / .zip) |
+| `--file` | (없으면 인터랙티브) | 카카오톡 내보내기 파일 경로 |
 | `--date` | 오늘 날짜 | 요약할 날짜 (YYYY-MM-DD) |
 | `--date-from` | - | 날짜 범위 시작 (YYYY-MM-DD) |
 | `--date-to` | - | 날짜 범위 끝 (YYYY-MM-DD) |
 | `--output` | `./output/` | HTML 결과 저장 디렉토리 |
-| `--model` | `qwen3.5:35b` | 사용할 Ollama 모델명 |
+| `--provider` | `ollama` | LLM 제공자 (`ollama` / `openai` / `anthropic`) |
+| `--model` | 제공자별 기본값 | 모델명 |
+| `--api-key` | - | OpenAI/Anthropic API 키 (환경변수 우선) |
 | `--num-ctx` | `65536` | Ollama 컨텍스트 윈도우 크기 |
 | `--verbose` | false | 전처리 통계 출력 |
 
-### 출력 예시
+### API 키 설정
 
-결과 파일은 `output/` 디렉토리에 HTML로 저장됩니다.
+환경변수로 미리 설정해두면 매번 입력하지 않아도 됩니다:
+
+```bash
+# OpenAI
+export OPENAI_API_KEY=sk-...
+
+# Anthropic
+export ANTHROPIC_API_KEY=sk-ant-...
+```
+
+---
+
+## LLM 제공자별 가이드
+
+### Ollama (로컬, 무료)
+
+```bash
+# Ollama 설치: https://ollama.com
+ollama serve
+ollama pull qwen3.5:35b   # 최초 1회 다운로드
+
+python summarize_kakao.py --file chat.zip --provider ollama --model qwen3.5:35b
+```
+
+M3 Ultra 등 고사양 머신에서는 더 큰 모델 사용 가능:
+
+```bash
+python summarize_kakao.py --file chat.zip --model qwen3.5:72b --num-ctx 131072
+```
+
+### OpenAI
+
+```bash
+pip install openai
+export OPENAI_API_KEY=sk-...
+python summarize_kakao.py --file chat.zip --provider openai --model gpt-4o-mini
+```
+
+### Anthropic (Claude)
+
+```bash
+pip install anthropic
+export ANTHROPIC_API_KEY=sk-ant-...
+python summarize_kakao.py --file chat.zip --provider anthropic --model claude-haiku-4-5-20251001
+```
+
+---
+
+## 출력 예시
+
+결과 파일은 `output/` 디렉토리에 HTML로 저장됩니다:
 
 ```
-output/바이브랩스_2026-03-27.html
-output/바이브랩스_2026-03-01~2026-03-31.html
+output/MyGroup_2026-03-27.html
+output/MyGroup_2026-03-01~2026-03-31.html
 ```
 
 HTML 요약의 구성:
@@ -87,16 +173,6 @@ HTML 요약의 구성:
 2. **주요 소식 불릿** — 원문 URL 링크 포함
 3. **오늘의 감정/온도 분석** — 과열·성장·주의·패러다임 신호
 4. **바이브 코딩 시사점** — 개발자를 위한 실용적 요약
-
-## 다른 모델 사용
-
-```bash
-# 더 가벼운 모델로 빠르게 실행
-python summarize_kakao.py --file chat.txt --model qwen2.5:14b --num-ctx 32768
-
-# 고성능 모델 사용 (M3 Ultra 등 고사양 머신 권장)
-python summarize_kakao.py --file chat.txt --model qwen3.5:72b --num-ctx 131072
-```
 
 ## 프롬프트 커스터마이징
 

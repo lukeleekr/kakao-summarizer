@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import os
 import re
 import sys
 import zipfile
@@ -13,7 +14,6 @@ from pathlib import Path
 from typing import TextIO
 
 import markdown as _md
-import ollama
 
 
 # ---------------------------------------------------------------------------
@@ -613,14 +613,15 @@ def build_user_prompt(content_text: str, bot_summary_text: str, date_label: str)
     return "\n".join(parts)
 
 
-def call_llm(
+def _call_ollama(
     system_prompt: str,
     user_prompt: str,
-    model: str = "qwen3.5:35b",
-    num_ctx: int = 65536,
+    model: str,
+    num_ctx: int,
 ) -> str:
-    """Call Ollama LLM and return the response text."""
-    response = ollama.chat(
+    import ollama as _ollama
+
+    response = _ollama.chat(
         model=model,
         messages=[
             {"role": "system", "content": system_prompt},
@@ -629,6 +630,68 @@ def call_llm(
         options={"num_ctx": num_ctx},
     )
     return response.message.content or ""
+
+
+def _call_openai(
+    system_prompt: str, user_prompt: str, model: str, api_key: str | None
+) -> str:
+    import openai
+
+    key = api_key or os.environ.get("OPENAI_API_KEY")
+    if not key:
+        raise ValueError(
+            "OpenAI API key required. Set OPENAI_API_KEY or pass --api-key"
+        )
+    client = openai.OpenAI(api_key=key)
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    return response.choices[0].message.content or ""
+
+
+def _call_anthropic(
+    system_prompt: str, user_prompt: str, model: str, api_key: str | None
+) -> str:
+    import anthropic
+
+    key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        raise ValueError(
+            "Anthropic API key required. Set ANTHROPIC_API_KEY or pass --api-key"
+        )
+    client = anthropic.Anthropic(api_key=key)
+    response = client.messages.create(
+        model=model,
+        max_tokens=4096,
+        system=system_prompt,
+        messages=[{"role": "user", "content": user_prompt}],
+    )
+    return response.content[0].text
+
+
+def call_llm(
+    system_prompt: str,
+    user_prompt: str,
+    provider: str = "ollama",
+    model: str = "qwen3.5:35b",
+    api_key: str | None = None,
+    num_ctx: int = 65536,
+) -> str:
+    """Dispatch to the appropriate LLM provider and return the response text."""
+    if provider == "ollama":
+        return _call_ollama(system_prompt, user_prompt, model=model, num_ctx=num_ctx)
+    elif provider == "openai":
+        return _call_openai(system_prompt, user_prompt, model=model, api_key=api_key)
+    elif provider == "anthropic":
+        return _call_anthropic(system_prompt, user_prompt, model=model, api_key=api_key)
+    else:
+        raise ValueError(
+            f"Unknown provider: {provider!r}. Choose from: ollama, openai, anthropic"
+        )
 
 
 def chunk_messages_by_time(messages: list[dict], n_chunks: int = 3) -> list[list[dict]]:
@@ -651,7 +714,9 @@ def summarize(
     content: list[dict],
     bot_summaries: list[dict],
     date_label: str,
+    provider: str = "ollama",
     model: str = "qwen3.5:35b",
+    api_key: str | None = None,
     num_ctx: int = 65536,
     prompt_template_path: str = "prompt_template.txt",
     verbose: bool = False,
@@ -667,10 +732,14 @@ def summarize(
         print(f"Bot summaries: {len(bot_summaries)}")
         print(f"Estimated tokens: {total_tokens}")
 
+    _llm = lambda sp, up: call_llm(  # noqa: E731
+        sp, up, provider=provider, model=model, api_key=api_key, num_ctx=num_ctx
+    )
+
     if total_tokens <= 50_000:
         user_prompt = build_user_prompt(content_text, bot_text, date_label)
         try:
-            return call_llm(system_prompt, user_prompt, model=model, num_ctx=num_ctx)
+            return _llm(system_prompt, user_prompt)
         except Exception as e:
             if "context length" in str(e).lower():
                 if verbose:
@@ -686,14 +755,16 @@ def summarize(
         chunk_prompt = build_user_prompt(
             chunk_text, bot_text if i == 1 else "", date_label
         )
-        chunk_prompt += f"\n\n(이것은 전체 {len(chunks)}개 파트 중 {i}번째입니다. 토픽과 핵심 논의만 추출해주세요.)"
+        chunk_prompt += (
+            f"\n\n(이것은 전체 {len(chunks)}개 파트 중 {i}번째입니다. "
+            "토픽과 핵심 논의만 추출해주세요.)"
+        )
         if verbose:
             print(f"Processing chunk {i}/{len(chunks)} ({len(chunk)} messages)...")
-        partial = call_llm(system_prompt, chunk_prompt, model=model, num_ctx=num_ctx)
-        partial_summaries.append(partial)
+        partial_summaries.append(_llm(system_prompt, chunk_prompt))
 
     merge_prompt = (
-        f"다음은 {date_label} 바이브랩스 카카오톡 채팅의 파트별 요약입니다.\n\n"
+        f"다음은 {date_label} 카카오톡 채팅의 파트별 요약입니다.\n\n"
         + "\n\n---\n\n".join(
             f"## 파트 {i + 1}\n{s}" for i, s in enumerate(partial_summaries)
         )
@@ -701,7 +772,7 @@ def summarize(
     )
     if verbose:
         print("Merging partial summaries...")
-    return call_llm(system_prompt, merge_prompt, model=model, num_ctx=num_ctx)
+    return _llm(system_prompt, merge_prompt)
 
 
 # ---------------------------------------------------------------------------
@@ -710,12 +781,12 @@ def summarize(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments."""
+    """Parse CLI arguments. Returns Namespace with file=None when no args given (triggers interactive mode)."""
     parser = argparse.ArgumentParser(
         description="Summarize KakaoTalk group chat into structured HTML digest"
     )
     parser.add_argument(
-        "--file", required=True, help="Path to KakaoTalk export (CSV, TXT, or ZIP)"
+        "--file", default=None, help="Path to KakaoTalk export (CSV, TXT, or ZIP)"
     )
     date_group = parser.add_mutually_exclusive_group()
     date_group.add_argument("--date", help="Single date (YYYY-MM-DD, default: today)")
@@ -724,7 +795,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--date-to", help="Range end (YYYY-MM-DD, requires --date-from)"
     )
     parser.add_argument("--output", default="./output/", help="Output directory")
-    parser.add_argument("--model", default="qwen3.5:35b", help="Ollama model name")
+    parser.add_argument(
+        "--provider",
+        default="ollama",
+        choices=["ollama", "openai", "anthropic"],
+        help="LLM provider (default: ollama)",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Model name (provider-specific default used if omitted)",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=None,
+        dest="api_key",
+        help="API key for OpenAI or Anthropic",
+    )
     parser.add_argument(
         "--num-ctx", type=int, default=65536, help="Ollama context window size"
     )
@@ -768,17 +855,67 @@ def validate_output(text: str) -> bool:
     return True
 
 
+_PROVIDER_DEFAULT_MODELS: dict[str, str] = {
+    "ollama": "qwen3.5:35b",
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-haiku-4-5-20251001",
+}
+
+
+def _validate_ollama(model: str) -> None:
+    """Check Ollama is running and model is available; exit on failure."""
+    import ollama as _ollama
+
+    try:
+        models = _ollama.list()
+    except Exception:
+        print("Error: Ollama is not running. Start with: ollama serve", file=sys.stderr)
+        sys.exit(1)
+    available: list[str] = (
+        [m.model for m in models.models if m.model] if models.models else []
+    )
+    if not any(m == model or m.startswith(model + ":") for m in available):
+        print(
+            f"Error: Model {model} not found. Run: ollama pull {model}", file=sys.stderr
+        )
+        print(f"Available models: {', '.join(available)}", file=sys.stderr)
+        sys.exit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
-    """Main entry point."""
+    """Main entry point. Launches interactive mode when no --file is provided."""
     args = parse_args(argv)
+
+    # Interactive mode: no --file given on the command line
+    if args.file is None:
+        try:
+            from interactive import run_interactive
+        except ImportError:
+            print(
+                "Error: questionary is required for interactive mode. "
+                "Run: pip install questionary",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        args = run_interactive()
+
+    # Apply provider default model if user didn't specify one
+    if not args.model:
+        args.model = _PROVIDER_DEFAULT_MODELS.get(args.provider, "qwen3.5:35b")
+
     if not args.date and not args.date_from:
         args.date = datetime.now().strftime("%Y-%m-%d")
 
-    print(f"Reading {args.file}...")
+    from rich.console import Console
+    from rich.progress import Progress, SpinnerColumn, TextColumn
+
+    console = Console()
+
+    console.print(f"[dim]Reading[/dim] {args.file}...")
     try:
         all_messages = load_input_file(args.file)
     except (FileNotFoundError, ValueError) as e:
-        print(f"Error: {e}", file=sys.stderr)
+        console.print(f"[red]Error:[/red] {e}")
         sys.exit(1)
 
     if args.date:
@@ -796,43 +933,44 @@ def main(argv: list[str] | None = None) -> None:
 
     if not messages:
         first, last = get_date_range(all_messages)
-        print(
-            f"Error: No messages found for {date_label}. Available range: {first} to {last}",
-            file=sys.stderr,
+        console.print(
+            f"[red]Error:[/red] No messages found for {date_label}. "
+            f"Available range: {first} to {last}"
         )
         sys.exit(1)
 
-    print(f"Found {len(messages)} messages for {date_label}")
+    console.print(
+        f"[green]✓[/green] {len(messages)} messages found for [bold]{date_label}[/bold]"
+    )
     content, bot_summaries = preprocess(messages)
-    print(
-        f"After preprocessing: {len(content)} content messages, {len(bot_summaries)} bot summaries"
+    console.print(
+        f"[green]✓[/green] Preprocessed: [bold]{len(content)}[/bold] messages, "
+        f"[bold]{len(bot_summaries)}[/bold] bot summaries"
     )
 
-    try:
-        models = ollama.list()
-    except Exception:
-        print("Error: Ollama is not running. Start with: ollama serve", file=sys.stderr)
-        sys.exit(1)
-    available: list[str] = (
-        [m.model for m in models.models if m.model] if models.models else []
-    )
-    if not any(m == args.model or m.startswith(args.model + ":") for m in available):
-        print(
-            f"Error: Model {args.model} not found. Run: ollama pull {args.model}",
-            file=sys.stderr,
+    if args.provider == "ollama":
+        _validate_ollama(args.model)
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+        transient=True,
+    ) as progress:
+        progress.add_task(
+            f"Generating summary with [bold]{args.provider}[/bold] / [bold]{args.model}[/bold]...",
+            total=None,
         )
-        print(f"Available models: {', '.join(available)}", file=sys.stderr)
-        sys.exit(1)
-
-    print(f"Generating summary with {args.model}...")
-    result = summarize(
-        content=content,
-        bot_summaries=bot_summaries,
-        date_label=date_label,
-        model=args.model,
-        num_ctx=args.num_ctx,
-        verbose=args.verbose,
-    )
+        result = summarize(
+            content=content,
+            bot_summaries=bot_summaries,
+            date_label=date_label,
+            provider=args.provider,
+            model=args.model,
+            api_key=getattr(args, "api_key", None),
+            num_ctx=args.num_ctx,
+            verbose=args.verbose,
+        )
 
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -843,13 +981,15 @@ def main(argv: list[str] | None = None) -> None:
     if not validate_output(result):
         raw_path = output_dir / filename.replace(".html", "_raw.txt")
         raw_path.write_text(result, encoding="utf-8")
-        print(f"Warning: LLM output appears malformed. Raw output saved to {raw_path}")
+        console.print(
+            f"[yellow]Warning:[/yellow] LLM output appears malformed. Raw output saved to {raw_path}"
+        )
 
     title = f"🧠 {room_name} AI 요약 {date_label}"
-    meta = f"바이브랩스 카카오톡 채팅 분석 | {date_label}"
+    meta = f"{room_name} 카카오톡 채팅 분석 | {date_label}"
     html_output = markdown_to_html(result, title=title, meta=meta)
     output_path.write_text(html_output, encoding="utf-8")
-    print(f"Summary saved to {output_path}")
+    console.print(f"[green]✓[/green] Summary saved to [bold]{output_path}[/bold]")
 
 
 if __name__ == "__main__":
