@@ -405,6 +405,39 @@ def test_load_input_file_txt(tmp_path):
     assert len(msgs) == 1
 
 
+def test_load_input_file_md(tmp_path):
+    from summarize_kakao import load_input_file
+
+    p = tmp_path / "chat.md"
+    p.write_text(
+        "2026년 3월 31일 화요일\n오후 10:08 코딩러 Claude Code 팁 공유\n오후 10:09 키바 감사합니다\n",
+        encoding="utf-8",
+    )
+    msgs = load_input_file(str(p))
+    assert len(msgs) == 2
+    assert msgs[0]["user"] == ""
+    assert "코딩러 Claude Code 팁 공유" in msgs[0]["message"]
+    assert msgs[0]["date"].startswith("2026-03-31 22:08")
+
+
+def test_parse_md_chat_multiline(tmp_path):
+    from summarize_kakao import parse_md_file
+
+    p = tmp_path / "chat.md"
+    content = (
+        "2026년 4월 1일 수요일\n"
+        "오전 10:00 허인범 여러 줄 메시지\n"
+        "두번째 줄입니다\n"
+        "세번째 줄\n"
+        "오전 10:01 키바 다음 메시지\n"
+    )
+    p.write_text(content, encoding="utf-8")
+    msgs = parse_md_file(str(p))
+    assert len(msgs) == 2
+    assert "두번째 줄입니다" in msgs[0]["message"]
+    assert "세번째 줄" in msgs[0]["message"]
+
+
 def test_load_input_file_unsupported(tmp_path):
     import pytest
     from summarize_kakao import load_input_file

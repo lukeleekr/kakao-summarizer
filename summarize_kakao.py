@@ -195,8 +195,112 @@ def parse_zip_file(file_path: str) -> list[dict]:
     return result
 
 
+def parse_zip_md_file(file_path: str) -> list[dict]:
+    """Handle ZIP containing .md files (same dedup/sort as parse_zip_file)."""
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    all_messages: list[dict] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        names = sorted(zf.namelist())
+        for name in names:
+            data = zf.read(name)
+            text: str | None = None
+            for enc in ("utf-8-sig", "utf-8", "euc-kr"):
+                try:
+                    text = data.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text is None:
+                continue
+            suffix = name.lower().split(".")[-1]
+            if suffix == "csv":
+                msgs = parse_csv(io.StringIO(text))
+            elif suffix == "md":
+                msgs = parse_md_chat(io.StringIO(text))
+            else:
+                msgs = parse_txt(io.StringIO(text))
+            all_messages.extend(msgs)
+    all_messages.sort(key=lambda m: m["date"])
+    seen: set[tuple] = set()
+    result: list[dict] = []
+    for m in all_messages:
+        key = (m["date"], m["user"], m["message"])
+        if key not in seen:
+            seen.add(key)
+            result.append(m)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Task 2c: MD paste format (오전/오후 H:MM username message, no delimiter)
+# ---------------------------------------------------------------------------
+
+_MD_DAY_RE = re.compile(r"^(\d{4})년 (\d{1,2})월 (\d{1,2})일")
+_MD_MSG_RE = re.compile(r"^(오전|오후) (\d{1,2}):(\d{2})\s+(.*)")
+
+
+def parse_md_chat(source: TextIO) -> list[dict]:
+    """Parse KakaoTalk paste/MD format: 오전/오후 H:MM {username+message on one line}.
+
+    Username cannot be reliably separated from message (no delimiter), so user=""
+    and message contains the full line. format_messages_for_llm handles empty user.
+    """
+    messages: list[dict] = []
+    current_date = ""
+    current: dict | None = None
+
+    for raw_line in source:
+        line = raw_line.rstrip("\n").lstrip("\ufeff")
+
+        day_m = _MD_DAY_RE.match(line)
+        if day_m:
+            if current:
+                messages.append(current)
+                current = None
+            year, month, day = day_m.groups()
+            current_date = f"{year}-{int(month):02d}-{int(day):02d}"
+            continue
+
+        msg_m = _MD_MSG_RE.match(line)
+        if msg_m:
+            if current:
+                messages.append(current)
+            if not current_date:
+                continue
+            ampm, hour, minute, rest = msg_m.groups()
+            h, m = _parse_korean_time(ampm, int(hour), int(minute))
+            dt = f"{current_date} {h:02d}:{m:02d}:00"
+            current = {"date": dt, "user": "", "message": rest.strip()}
+            continue
+
+        if current is not None:
+            stripped = line.strip()
+            if stripped:
+                current = {**current, "message": current["message"] + "\n" + stripped}
+
+    if current:
+        messages.append(current)
+    return messages
+
+
+def parse_md_file(file_path: str) -> list[dict]:
+    """Parse .md chat file with encoding fallback."""
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    for encoding in ("utf-8-sig", "utf-8", "euc-kr"):
+        try:
+            with open(path, encoding=encoding) as f:
+                return parse_md_chat(f)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError(f"Cannot decode {file_path} with utf-8-sig, utf-8, or euc-kr")
+
+
 def load_input_file(file_path: str) -> list[dict]:
-    """Auto-detect file type (CSV/TXT/ZIP) and parse into message dicts."""
+    """Auto-detect file type (CSV/TXT/MD/ZIP) and parse into message dicts."""
     suffix = Path(file_path).suffix.lower()
     if suffix == ".zip":
         return parse_zip_file(file_path)
@@ -204,9 +308,11 @@ def load_input_file(file_path: str) -> list[dict]:
         return parse_csv_file(file_path)
     elif suffix == ".txt":
         return parse_txt_file(file_path)
+    elif suffix == ".md":
+        return parse_md_file(file_path)
     else:
         raise ValueError(
-            f"Unsupported file type: {suffix}. Expected .csv, .txt, or .zip"
+            f"Unsupported file type: {suffix}. Expected .csv, .txt, .md, or .zip"
         )
 
 
@@ -290,6 +396,10 @@ def stitch_messages(messages: list[dict]) -> list[dict]:
     result = [dict(messages[0])]
     for m in messages[1:]:
         prev = result[-1]
+        # Skip stitching for MD-format messages where user is unknown
+        if not m["user"] or not prev["user"]:
+            result.append(dict(m))
+            continue
         time_gap = _parse_dt(m["date"]) - _parse_dt(prev["date"])
         if m["user"] == prev["user"] and time_gap <= STITCH_GAP:
             result[-1] = {**prev, "message": prev["message"] + "\n" + m["message"]}
@@ -484,7 +594,10 @@ def format_messages_for_llm(messages: list[dict]) -> str:
     lines = []
     for m in messages:
         time_str = m["date"][11:16]
-        lines.append(f"[{time_str}] {m['user']}: {m['message']}")
+        if m["user"]:
+            lines.append(f"[{time_str}] {m['user']}: {m['message']}")
+        else:
+            lines.append(f"[{time_str}] {m['message']}")
     return "\n".join(lines)
 
 
@@ -598,6 +711,24 @@ def markdown_to_html(
     return _HTML_TEMPLATE.format(title=title, meta=meta, content=html_content)
 
 
+def _append_original_conversation(html: str, original_text: str) -> str:
+    """Append original conversation as a collapsible section before </body>."""
+    import html as _html
+
+    escaped = _html.escape(original_text)
+    section = (
+        '<hr style="border-color:#30363d;margin:3em 0 1em">\n'
+        '<details style="margin-bottom:2em">\n'
+        '<summary style="cursor:pointer;color:#58a6ff;font-size:1.1em;font-weight:600">'
+        "원문 대화 (검색용)</summary>\n"
+        '<pre style="white-space:pre-wrap;word-break:break-word;color:#8b949e;'
+        'font-size:0.85em;line-height:1.6;margin-top:1em">'
+        f"{escaped}</pre>\n"
+        "</details>\n"
+    )
+    return html.replace("</body>", section + "</body>")
+
+
 # ---------------------------------------------------------------------------
 # Task 8: LLM integration (Ollama + chunking)
 # ---------------------------------------------------------------------------
@@ -670,7 +801,8 @@ def _call_anthropic(
         system=system_prompt,
         messages=[{"role": "user", "content": user_prompt}],
     )
-    return response.content[0].text
+    block = response.content[0]
+    return block.text if hasattr(block, "text") else ""  # type: ignore[union-attr]
 
 
 def call_llm(
@@ -786,7 +918,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Summarize KakaoTalk group chat into structured HTML digest"
     )
     parser.add_argument(
-        "--file", default=None, help="Path to KakaoTalk export (CSV, TXT, or ZIP)"
+        "--file",
+        default=None,
+        help="Path to KakaoTalk export (CSV, TXT, or ZIP). Use '-' to read from stdin.",
+    )
+    parser.add_argument(
+        "--paste",
+        action="store_true",
+        help="Read from clipboard (macOS pbpaste). Overrides --file.",
     )
     date_group = parser.add_mutually_exclusive_group()
     date_group.add_argument("--date", help="Single date (YYYY-MM-DD, default: today)")
@@ -827,11 +966,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def extract_room_name(file_path: str) -> str:
-    """Extract chat room name from input filename (e.g. Kakaotalk_Chat_바이브랩스 -> 바이브랩스)."""
+    """Extract chat room name from input filename.
+
+    Handles both old format (KakaoTalk_Chat_바이브랩스.csv) and
+    new export format with timestamp (KakaoTalk_Chat_바이브랩스_2026-04-02-20-43-05.csv).
+    """
     stem = Path(file_path).stem
-    m = re.search(r"[Kk]akaotalk_[Cc]hat_(.+)", stem)
+    m = re.search(r"[Kk]akao[Tt]alk_[Cc]hat_(.+)", stem, re.IGNORECASE)
     if m:
-        return m.group(1)
+        room = m.group(1)
+        # Strip trailing export timestamp (_YYYY-MM-DD-HH-MM-SS)
+        room = re.sub(r"_\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$", "", room)
+        return room
     return "AI_trend_summary"
 
 
@@ -886,14 +1032,30 @@ def main(argv: list[str] | None = None) -> None:
     """Main entry point. Launches interactive mode when no --file is provided."""
     args = parse_args(argv)
 
+    # --paste: read clipboard via pbpaste
+    if args.paste:
+        import subprocess
+
+        try:
+            clipboard = subprocess.run(
+                ["pbpaste"], capture_output=True, text=True, check=True
+            ).stdout
+        except (FileNotFoundError, subprocess.CalledProcessError) as e:
+            print(
+                f"Error: clipboard read failed ({e}). Use --file instead.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        args.file = "-"
+        sys.stdin = io.StringIO(clipboard)
+
     # Interactive mode: no --file given on the command line
     if args.file is None:
         try:
             from interactive import run_interactive
         except ImportError:
             print(
-                "Error: questionary is required for interactive mode. "
-                "Run: pip install questionary",
+                "Error: questionary is required for interactive mode. Run: pip install questionary",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -903,33 +1065,44 @@ def main(argv: list[str] | None = None) -> None:
     if not args.model:
         args.model = _PROVIDER_DEFAULT_MODELS.get(args.provider, "qwen3.5:35b")
 
-    if not args.date and not args.date_from:
-        args.date = datetime.now().strftime("%Y-%m-%d")
-
     from rich.console import Console
     from rich.progress import Progress, SpinnerColumn, TextColumn
 
     console = Console()
 
-    console.print(f"[dim]Reading[/dim] {args.file}...")
+    console.print(f"[dim]Reading[/dim] {'clipboard' if args.paste else args.file}...")
     try:
         all_messages = load_input_file(args.file)
     except (FileNotFoundError, ValueError) as e:
         console.print(f"[red]Error:[/red] {e}")
         sys.exit(1)
 
-    if args.date:
-        messages = filter_by_date(all_messages, date_str=args.date)
-        date_label = args.date.replace("-", ".")
-        date_start, date_end = args.date, None
+    # For paste/stdin mode with no date filter: use the full range in the pasted text
+    if args.file == "-" and not args.date and not args.date_from:
+        messages = all_messages
+        if messages:
+            first, last = get_date_range(messages)
+            date_label = first if first == last else f"{first}~{last}"
+            date_start, date_end = first, (last if last != first else None)
+        else:
+            console.print("[red]Error:[/red] No messages found in pasted text.")
+            sys.exit(1)
     else:
-        messages = filter_by_date(
-            all_messages, date_from=args.date_from, date_to=args.date_to
-        )
-        date_label = (
-            f"{args.date_from.replace('-', '.')}~{args.date_to.replace('-', '.')}"
-        )
-        date_start, date_end = args.date_from, args.date_to
+        if not args.date and not args.date_from:
+            args.date = datetime.now().strftime("%Y-%m-%d")
+
+        if args.date:
+            messages = filter_by_date(all_messages, date_str=args.date)
+            date_label = args.date.replace("-", ".")
+            date_start, date_end = args.date, None
+        else:
+            messages = filter_by_date(
+                all_messages, date_from=args.date_from, date_to=args.date_to
+            )
+            date_label = (
+                f"{args.date_from.replace('-', '.')}~{args.date_to.replace('-', '.')}"
+            )
+            date_start, date_end = args.date_from, args.date_to
 
     if not messages:
         first, last = get_date_range(all_messages)
@@ -988,6 +1161,8 @@ def main(argv: list[str] | None = None) -> None:
     title = f"🧠 {room_name} AI 요약 {date_label}"
     meta = f"{room_name} 카카오톡 채팅 분석 | {date_label}"
     html_output = markdown_to_html(result, title=title, meta=meta)
+    original_text = format_messages_for_llm(content)
+    html_output = _append_original_conversation(html_output, original_text)
     output_path.write_text(html_output, encoding="utf-8")
     console.print(f"[green]✓[/green] Summary saved to [bold]{output_path}[/bold]")
 
