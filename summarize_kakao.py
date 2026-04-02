@@ -811,7 +811,7 @@ def call_llm(
     provider: str = "ollama",
     model: str = "qwen3.5:35b",
     api_key: str | None = None,
-    num_ctx: int = 65536,
+    num_ctx: int = 131072,
 ) -> str:
     """Dispatch to the appropriate LLM provider and return the response text."""
     if provider == "ollama":
@@ -849,7 +849,7 @@ def summarize(
     provider: str = "ollama",
     model: str = "qwen3.5:35b",
     api_key: str | None = None,
-    num_ctx: int = 65536,
+    num_ctx: int = 131072,
     prompt_template_path: str = "prompt_template.txt",
     verbose: bool = False,
 ) -> str:
@@ -868,7 +868,7 @@ def summarize(
         sp, up, provider=provider, model=model, api_key=api_key, num_ctx=num_ctx
     )
 
-    if total_tokens <= 50_000:
+    if total_tokens <= 90_000:
         user_prompt = build_user_prompt(content_text, bot_text, date_label)
         try:
             return _llm(system_prompt, user_prompt)
@@ -952,7 +952,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="API key for OpenAI or Anthropic",
     )
     parser.add_argument(
-        "--num-ctx", type=int, default=65536, help="Ollama context window size"
+        "--num-ctx", type=int, default=131072, help="Ollama context window size"
     )
     parser.add_argument(
         "--verbose", action="store_true", help="Print preprocessing stats"
@@ -1161,8 +1161,6 @@ def main(argv: list[str] | None = None) -> None:
     title = f"🧠 {room_name} AI 요약 {date_label}"
     meta = f"{room_name} 카카오톡 채팅 분석 | {date_label}"
     html_output = markdown_to_html(result, title=title, meta=meta)
-    original_text = format_messages_for_llm(content)
-    html_output = _append_original_conversation(html_output, original_text)
     output_path.write_text(html_output, encoding="utf-8")
     console.print(f"[green]✓[/green] Summary saved to [bold]{output_path}[/bold]")
 

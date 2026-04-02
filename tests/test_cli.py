@@ -41,7 +41,7 @@ def test_parse_args_defaults():
 
     args = parse_args(["--file", "chat.csv"])
     assert args.model is None  # resolved to provider default inside main()
-    assert args.num_ctx == 65536
+    assert args.num_ctx == 131072
     assert args.output == "./output/"
 
 
