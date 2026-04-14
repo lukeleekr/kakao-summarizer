@@ -4,3 +4,5 @@ questionary
 rich
 openai
 anthropic
+pywebview
+pyinstaller
