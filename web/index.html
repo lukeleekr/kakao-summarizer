@@ -3,9 +3,116 @@
 <head>
   <meta charset="utf-8">
   <title>Kakao Summarizer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="styles.css">
 </head>
-<body style="background:#FEE500;font-family:-apple-system;padding:40px">
-  <h1>Kakao Summarizer</h1>
-  <p>placeholder - full UI in next task.</p>
+<body>
+  <main class="app">
+    <header class="hero">
+      <div class="logo-dot" aria-hidden="true"></div>
+      <div class="hero-copy">
+        <h1>Kakao Summarizer</h1>
+        <p class="subtitle">KakaoTalk chat to AI summary HTML</p>
+      </div>
+    </header>
+
+    <section id="form-view" class="card">
+      <div class="field">
+        <label>Chat file</label>
+        <div class="file-row">
+          <button id="pick-file-btn" type="button" class="btn btn-ghost">Choose file</button>
+          <span id="file-chip" class="chip chip-muted">none selected</span>
+        </div>
+        <p class="hint">.csv .txt .md .zip</p>
+      </div>
+
+      <div class="field row-2">
+        <div>
+          <label for="date-from">From</label>
+          <input type="date" id="date-from">
+        </div>
+        <div>
+          <label for="date-to">To</label>
+          <input type="date" id="date-to">
+        </div>
+      </div>
+
+      <div id="preview-card" class="preview hidden">
+        <div class="preview-header">
+          <span id="preview-room"></span>
+        </div>
+        <div class="preview-body">
+          <div><strong id="preview-matched">0</strong> messages matched (<span id="preview-total">0</span> total)</div>
+          <div class="preview-samples">
+            <div class="sample"><span class="sample-label">First</span><span id="preview-first"></span></div>
+            <div class="sample"><span class="sample-label">Last</span><span id="preview-last"></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="field row-2">
+        <div>
+          <label for="provider">Provider</label>
+          <select id="provider">
+            <option value="deepseek" selected>DeepSeek</option>
+            <option value="ollama">Ollama (local)</option>
+            <option value="anthropic">Anthropic</option>
+          </select>
+        </div>
+        <div>
+          <label for="model">Model</label>
+          <select id="model"></select>
+        </div>
+      </div>
+
+      <div id="api-key-row" class="field hidden">
+        <label for="api-key">API key (session only)</label>
+        <input type="password" id="api-key" placeholder="sk-...">
+      </div>
+
+      <div class="field">
+        <label>Custom instructions (optional)</label>
+        <div class="radio-row">
+          <label class="radio"><input type="radio" name="prompt-mode" value="append" checked> Append to default</label>
+          <label class="radio"><input type="radio" name="prompt-mode" value="replace"> Replace default</label>
+        </div>
+        <textarea id="custom-prompt" rows="4" placeholder="Optional instructions for the summarizer"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="output-dir">Save to</label>
+        <div class="file-row">
+          <input type="text" id="output-dir" value="./output/">
+          <button id="pick-folder-btn" type="button" class="btn btn-ghost">Browse</button>
+        </div>
+      </div>
+
+      <div class="run-bar">
+        <button id="run-btn" type="button" class="btn btn-primary" disabled>Summarize</button>
+      </div>
+    </section>
+
+    <section id="progress-view" class="card hidden">
+      <h2 id="progress-stage">Preprocessing...</h2>
+      <p id="progress-message" class="subtitle"></p>
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="elapsed">Elapsed: <span id="elapsed">0s</span></p>
+      <button id="cancel-btn" type="button" class="btn btn-primary">Cancel</button>
+    </section>
+
+    <section id="done-view" class="card hidden">
+      <h2>Saved</h2>
+      <p id="done-path" class="path"></p>
+      <div class="run-bar">
+        <button id="open-html-btn" type="button" class="btn btn-primary">Open HTML</button>
+        <button id="reveal-btn" type="button" class="btn btn-ghost">Reveal in Finder</button>
+        <button id="back-btn" type="button" class="btn btn-ghost">New run</button>
+      </div>
+    </section>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </main>
+
+  <script src="app.js"></script>
 </body>
 </html>
