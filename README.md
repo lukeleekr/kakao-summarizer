@@ -189,3 +189,23 @@ pytest --cov=summarize_kakao --cov-report=html
 ## 라이선스
 
 MIT
+
+## Desktop app (macOS)
+
+Launch from source:
+
+```bash
+uv run python app.py
+```
+
+Build a double-clickable `.app`:
+
+If you use the placeholder icon command below, make sure Pillow is installed in the active environment.
+
+```bash
+# Supply your own 1024×1024 PNG at assets/icon.png, or generate a placeholder:
+uv run python -c "from PIL import Image; Image.new('RGB',(1024,1024),(254,229,0)).save('assets/icon.png')"
+./build.sh
+```
+
+The built app is at `dist/Kakao Summarizer.app`. All settings persist to `~/Library/Application Support/kakao-summarizer/settings.json`.
