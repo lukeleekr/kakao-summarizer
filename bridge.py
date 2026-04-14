@@ -158,3 +158,23 @@ class Bridge:
             return {'ok': True, 'data': {'path': str(resolved)}}
         except (OSError, ValueError) as exc:
             return {'ok': False, 'error': str(exc)}
+
+    def open_html(self, path: str) -> dict:
+        import webbrowser
+
+        html_path = Path(path)
+        if not html_path.exists():
+            return {'ok': False, 'error': f'File not found: {path}'}
+
+        webbrowser.open(f'file://{html_path.resolve()}')
+        return {'ok': True}
+
+    def reveal(self, path: str) -> dict:
+        import subprocess
+
+        html_path = Path(path)
+        if not html_path.exists():
+            return {'ok': False, 'error': f'File not found: {path}'}
+
+        subprocess.run(['open', '-R', str(html_path.resolve())])
+        return {'ok': True}

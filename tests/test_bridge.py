@@ -214,3 +214,44 @@ def test_validate_output_path_accepts_home_subdir(tmp_path, monkeypatch):
     result = bridge.validate_output_path(str(tmp_path / 'output'))
 
     assert result['ok'] is True
+
+
+def test_open_html_calls_webbrowser(monkeypatch, tmp_path):
+    from bridge import Bridge
+
+    calls: list[str] = []
+    monkeypatch.setattr('webbrowser.open', lambda url: calls.append(url) or True)
+    html_path = tmp_path / 'summary.html'
+    html_path.write_text('<html></html>', encoding='utf-8')
+
+    bridge = Bridge()
+    result = bridge.open_html(str(html_path))
+
+    assert result['ok'] is True
+    assert str(html_path) in calls[0]
+
+
+def test_reveal_uses_open_dash_R(monkeypatch, tmp_path):
+    from bridge import Bridge
+    import subprocess
+
+    called = []
+
+    def fake_run(args, **kwargs):
+        called.append(args)
+
+        class Result:
+            returncode = 0
+
+        return Result()
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    html_path = tmp_path / 'summary.html'
+    html_path.write_text('x', encoding='utf-8')
+
+    bridge = Bridge()
+    result = bridge.reveal(str(html_path))
+
+    assert result['ok'] is True
+    assert called[0][:2] == ['open', '-R']
+    assert called[0][2] == str(html_path)
