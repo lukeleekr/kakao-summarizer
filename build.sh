@@ -32,9 +32,9 @@ uv run pyinstaller \
   --windowed \
   --noconfirm \
   --icon="$ICON_ICNS" \
-  --name 'Kakao Summarizer' \
+  --name 'kakaosummary' \
   --add-data 'web:web' \
   --add-data 'prompt_template.txt:.' \
   app.py
 
-echo 'Built: dist/Kakao Summarizer.app'
+echo 'Built: dist/kakaosummary.app'

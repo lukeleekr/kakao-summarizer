@@ -1,4 +1,4 @@
-"""Entry point for the Kakao Summarizer desktop app."""
+"""Entry point for the kakaosummary desktop app."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _load_env_files() -> None:
     """
     candidates = [
         Path(__file__).parent / ".env",
-        Path.home() / ".kakao-summarizer.env",
+        Path.home() / ".kakaosummary.env",
         Path.home() / ".env",
     ]
     for path in candidates:
@@ -51,7 +51,7 @@ def main() -> None:
     bridge = Bridge()
     index_html = _resource_dir() / "index.html"
     window = webview.create_window(
-        title="Kakao Summarizer",
+        title="kakaosummary",
         url=str(index_html),
         js_api=bridge,
         width=720,
