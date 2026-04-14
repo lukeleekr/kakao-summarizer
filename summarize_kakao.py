@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TextIO
@@ -301,6 +302,8 @@ def parse_md_file(file_path: str) -> list[dict]:
 
 def load_input_file(file_path: str) -> list[dict]:
     """Auto-detect file type (CSV/TXT/MD/ZIP) and parse into message dicts."""
+    if file_path == "-":
+        return parse_md_chat(sys.stdin)
     suffix = Path(file_path).suffix.lower()
     if suffix == ".zip":
         return parse_zip_file(file_path)
@@ -852,9 +855,16 @@ def summarize(
     num_ctx: int = 131072,
     prompt_template_path: str = "prompt_template.txt",
     verbose: bool = False,
+    on_progress: Callable[[dict], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    system_prompt: str | None = None,
 ) -> str:
     """Run summarization: single-pass or chunked fallback."""
-    system_prompt = Path(prompt_template_path).read_text(encoding="utf-8")
+    resolved_system_prompt = (
+        system_prompt
+        if system_prompt is not None
+        else Path(prompt_template_path).read_text(encoding="utf-8")
+    )
     content_text = format_messages_for_llm(content)
     bot_text = "\n---\n".join(m["message"][:1000] for m in bot_summaries[:3])
     total_tokens = estimate_tokens(content_text) + estimate_tokens(bot_text)
@@ -868,10 +878,20 @@ def summarize(
         sp, up, provider=provider, model=model, api_key=api_key, num_ctx=num_ctx
     )
 
+    def emit_progress(**event: str | int) -> None:
+        if on_progress is not None:
+            on_progress({"stage": "summarizing", **event})
+
+    def check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise CancelledError("Run cancelled by caller")
+
     if total_tokens <= 90_000:
+        emit_progress(message="single-pass")
+        check_cancel()
         user_prompt = build_user_prompt(content_text, bot_text, date_label)
         try:
-            return _llm(system_prompt, user_prompt)
+            return _llm(resolved_system_prompt, user_prompt)
         except Exception as e:
             if "context length" in str(e).lower():
                 if verbose:
@@ -893,7 +913,9 @@ def summarize(
         )
         if verbose:
             print(f"Processing chunk {i}/{len(chunks)} ({len(chunk)} messages)...")
-        partial_summaries.append(_llm(system_prompt, chunk_prompt))
+        emit_progress(chunk=i, total=len(chunks), message=f"chunk {i}/{len(chunks)}")
+        check_cancel()
+        partial_summaries.append(_llm(resolved_system_prompt, chunk_prompt))
 
     merge_prompt = (
         f"다음은 {date_label} 카카오톡 채팅의 파트별 요약입니다.\n\n"
@@ -904,7 +926,8 @@ def summarize(
     )
     if verbose:
         print("Merging partial summaries...")
-    return _llm(system_prompt, merge_prompt)
+    check_cancel()
+    return _llm(resolved_system_prompt, merge_prompt)
 
 
 # ---------------------------------------------------------------------------
@@ -1009,84 +1032,86 @@ _PROVIDER_DEFAULT_MODELS: dict[str, str] = {
 
 
 def _validate_ollama(model: str) -> None:
-    """Check Ollama is running and model is available; exit on failure."""
+    """Check Ollama is running and model is available."""
     import ollama as _ollama
 
     try:
         models = _ollama.list()
-    except Exception:
-        print("Error: Ollama is not running. Start with: ollama serve", file=sys.stderr)
-        sys.exit(1)
+    except Exception as exc:
+        raise ValueError(
+            f"Ollama model not available: {model}. Start with: ollama serve"
+        ) from exc
     available: list[str] = (
         [m.model for m in models.models if m.model] if models.models else []
     )
     if not any(m == model or m.startswith(model + ":") for m in available):
-        print(
-            f"Error: Model {model} not found. Run: ollama pull {model}", file=sys.stderr
+        available_text = ", ".join(available) if available else "none"
+        raise ValueError(
+            f"Ollama model not available: {model}. "
+            f"Run: ollama pull {model}. Available models: {available_text}"
         )
-        print(f"Available models: {', '.join(available)}", file=sys.stderr)
-        sys.exit(1)
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Main entry point. Launches interactive mode when no --file is provided."""
-    args = parse_args(argv)
+class CancelledError(Exception):
+    """Raised when a cooperative cancel is requested mid-run."""
 
-    # --paste: read clipboard via pbpaste
-    if args.paste:
+
+def run(
+    args: argparse.Namespace,
+    on_progress: Callable[[dict], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    system_prompt: str | None = None,
+) -> Path:
+    """Library-callable entry point. Returns the output HTML Path."""
+
+    def emit(stage: str, **event: str | int) -> None:
+        if on_progress is not None:
+            on_progress({"stage": stage, **event})
+
+    def check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise CancelledError("Run cancelled by caller")
+
+    if not getattr(args, "model", None):
+        args.model = _PROVIDER_DEFAULT_MODELS.get(args.provider, "qwen3.5:35b")
+
+    original_stdin = None
+    if getattr(args, "paste", False):
         import subprocess
 
         try:
             clipboard = subprocess.run(
                 ["pbpaste"], capture_output=True, text=True, check=True
             ).stdout
-        except (FileNotFoundError, subprocess.CalledProcessError) as e:
-            print(
-                f"Error: clipboard read failed ({e}). Use --file instead.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            raise ValueError(
+                f"clipboard read failed ({exc}). Use --file instead."
+            ) from exc
         args.file = "-"
+        original_stdin = sys.stdin
         sys.stdin = io.StringIO(clipboard)
 
-    # Interactive mode: no --file given on the command line
-    if args.file is None:
-        try:
-            from interactive import run_interactive
-        except ImportError:
-            print(
-                "Error: questionary is required for interactive mode. Run: pip install questionary",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        args = run_interactive()
+    source_label = (
+        "clipboard"
+        if args.file == "-" and getattr(args, "paste", False)
+        else args.file
+    )
 
-    # Apply provider default model if user didn't specify one
-    if not args.model:
-        args.model = _PROVIDER_DEFAULT_MODELS.get(args.provider, "qwen3.5:35b")
-
-    from rich.console import Console
-    from rich.progress import Progress, SpinnerColumn, TextColumn
-
-    console = Console()
-
-    console.print(f"[dim]Reading[/dim] {'clipboard' if args.paste else args.file}...")
+    check_cancel()
+    emit("loading", message=f"{source_label}")
     try:
         all_messages = load_input_file(args.file)
-    except (FileNotFoundError, ValueError) as e:
-        console.print(f"[red]Error:[/red] {e}")
-        sys.exit(1)
+    finally:
+        if original_stdin is not None:
+            sys.stdin = original_stdin
 
-    # For paste/stdin mode with no date filter: use the full range in the pasted text
     if args.file == "-" and not args.date and not args.date_from:
         messages = all_messages
-        if messages:
-            first, last = get_date_range(messages)
-            date_label = first if first == last else f"{first}~{last}"
-            date_start, date_end = first, (last if last != first else None)
-        else:
-            console.print("[red]Error:[/red] No messages found in pasted text.")
-            sys.exit(1)
+        if not messages:
+            raise ValueError("No messages found in pasted text.")
+        first, last = get_date_range(messages)
+        date_label = first if first == last else f"{first}~{last}"
+        date_start, date_end = first, (last if last != first else None)
     else:
         if not args.date and not args.date_from:
             args.date = datetime.now().strftime("%Y-%m-%d")
@@ -1106,45 +1131,35 @@ def main(argv: list[str] | None = None) -> None:
 
     if not messages:
         first, last = get_date_range(all_messages)
-        console.print(
-            f"[red]Error:[/red] No messages found for {date_label}. "
-            f"Available range: {first} to {last}"
+        raise ValueError(
+            f"No messages found for {date_label}. Available range: {first} to {last}"
         )
-        sys.exit(1)
 
-    console.print(
-        f"[green]✓[/green] {len(messages)} messages found for [bold]{date_label}[/bold]"
-    )
+    check_cancel()
+    emit("preprocessing", message=f"{len(messages)} messages for {date_label}")
     content, bot_summaries = preprocess(messages)
-    console.print(
-        f"[green]✓[/green] Preprocessed: [bold]{len(content)}[/bold] messages, "
-        f"[bold]{len(bot_summaries)}[/bold] bot summaries"
-    )
 
     if args.provider == "ollama":
         _validate_ollama(args.model)
 
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        console=console,
-        transient=True,
-    ) as progress:
-        progress.add_task(
-            f"Generating summary with [bold]{args.provider}[/bold] / [bold]{args.model}[/bold]...",
-            total=None,
-        )
-        result = summarize(
-            content=content,
-            bot_summaries=bot_summaries,
-            date_label=date_label,
-            provider=args.provider,
-            model=args.model,
-            api_key=getattr(args, "api_key", None),
-            num_ctx=args.num_ctx,
-            verbose=args.verbose,
-        )
+    check_cancel()
+    emit("summarizing", message=f"{args.provider}/{args.model}")
+    result = summarize(
+        content=content,
+        bot_summaries=bot_summaries,
+        date_label=date_label,
+        provider=args.provider,
+        model=args.model,
+        api_key=getattr(args, "api_key", None),
+        num_ctx=args.num_ctx,
+        verbose=args.verbose,
+        on_progress=on_progress,
+        should_cancel=should_cancel,
+        system_prompt=system_prompt,
+    )
 
+    check_cancel()
+    emit("rendering", message="Building HTML")
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
     room_name = extract_room_name(args.file)
@@ -1154,15 +1169,72 @@ def main(argv: list[str] | None = None) -> None:
     if not validate_output(result):
         raw_path = output_dir / filename.replace(".html", "_raw.txt")
         raw_path.write_text(result, encoding="utf-8")
-        console.print(
-            f"[yellow]Warning:[/yellow] LLM output appears malformed. Raw output saved to {raw_path}"
+        emit(
+            "warning",
+            message=f"LLM output appears malformed. Raw output saved to {raw_path}",
         )
 
     title = f"🧠 {room_name} AI 요약 {date_label}"
     meta = f"{room_name} 카카오톡 채팅 분석 | {date_label}"
     html_output = markdown_to_html(result, title=title, meta=meta)
     output_path.write_text(html_output, encoding="utf-8")
-    console.print(f"[green]✓[/green] Summary saved to [bold]{output_path}[/bold]")
+
+    emit("done", message=str(output_path))
+    return output_path
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Main entry point. Launches interactive mode when no --file is provided."""
+    args = parse_args(argv)
+
+    # Interactive mode: no --file given on the command line
+    if args.file is None:
+        try:
+            from interactive import run_interactive
+        except ImportError:
+            print(
+                "Error: questionary is required for interactive mode. Run: pip install questionary",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        args = run_interactive()
+
+    # Apply provider default model if user didn't specify one
+    if not args.model:
+        args.model = _PROVIDER_DEFAULT_MODELS.get(args.provider, "qwen3.5:35b")
+
+    from rich.console import Console
+
+    console = Console()
+
+    def on_progress(event: dict) -> None:
+        stage = event.get("stage")
+        message = event.get("message", "")
+        if stage == "loading":
+            console.print(f"[dim]Reading[/dim] {message}...")
+        elif stage == "preprocessing":
+            console.print(f"[green]✓[/green] {message}")
+        elif stage == "summarizing":
+            if event.get("chunk") and event.get("total"):
+                console.print(
+                    f"[dim]Summarizing[/dim] chunk {event['chunk']}/{event['total']}..."
+                )
+            elif message == "single-pass":
+                console.print("[dim]Summarizing[/dim] single-pass...")
+            else:
+                console.print(f"[dim]Summarizing with[/dim] {message}...")
+        elif stage == "rendering":
+            console.print(f"[dim]Rendering[/dim] {message}...")
+        elif stage == "warning":
+            console.print(f"[yellow]Warning:[/yellow] {message}")
+        elif stage == "done":
+            console.print(f"[green]✓[/green] Summary saved to [bold]{message}[/bold]")
+
+    try:
+        run(args, on_progress=on_progress)
+    except (FileNotFoundError, ValueError) as e:
+        console.print(f"[red]Error:[/red] {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
