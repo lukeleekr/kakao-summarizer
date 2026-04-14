@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from argparse import Namespace
 from pathlib import Path
 
 import webview
@@ -17,6 +19,7 @@ DEFAULT_SETTINGS = {
 }
 OLLAMA_FALLBACK = ['qwen3.5:35b', 'gemma3:27b']
 OLLAMA_TIMEOUT_SECONDS = 2
+PROMPT_TEMPLATE_PATH = Path(__file__).parent / 'prompt_template.txt'
 
 
 class Bridge:
@@ -24,6 +27,7 @@ class Bridge:
 
     def __init__(self) -> None:
         self._window = None
+        self._cancel_flag = threading.Event()
 
     def ping(self) -> dict:
         return {'ok': True, 'data': 'pong'}
@@ -178,3 +182,84 @@ class Bridge:
 
         subprocess.run(['open', '-R', str(html_path.resolve())])
         return {'ok': True}
+
+    def _build_system_prompt(self, custom: str, mode: str) -> str:
+        default_prompt = PROMPT_TEMPLATE_PATH.read_text(encoding='utf-8')
+        custom_prompt = (custom or '').strip()
+        if not custom_prompt:
+            return default_prompt
+        if mode == 'replace':
+            return custom_prompt
+        return f'{default_prompt}\n\n---\n\n{custom_prompt}'
+
+    def cancel(self) -> dict:
+        self._cancel_flag.set()
+        return {'ok': True}
+
+    def run(self, config: dict) -> dict:
+        import summarize_kakao
+
+        self._cancel_flag.clear()
+        validation = self.validate_output_path(config['output_dir'])
+        if not validation['ok']:
+            return {'ok': False, 'error': validation['error']}
+        output_dir_resolved = validation['data']['path']
+
+        system_prompt = self._build_system_prompt(
+            config.get('custom_prompt', ''),
+            config.get('prompt_mode', 'append'),
+        )
+        args = Namespace(
+            file=config['file'],
+            date=None,
+            date_from=config['date_from'],
+            date_to=config['date_to'],
+            output=output_dir_resolved,
+            provider=config['provider'],
+            model=config['model'],
+            api_key=config.get('api_key'),
+            num_ctx=131072,
+            verbose=False,
+            paste=False,
+        )
+
+        result: dict[str, str] = {}
+        error: dict[str, Exception] = {}
+
+        def on_progress(event: dict) -> None:
+            if self._window is None:
+                return
+            try:
+                self._window.evaluate_js(f'window.onProgress({json.dumps(event)})')
+            except Exception:
+                pass
+
+        def should_cancel() -> bool:
+            return self._cancel_flag.is_set()
+
+        def worker() -> None:
+            try:
+                html_path = summarize_kakao.run(
+                    args,
+                    on_progress=on_progress,
+                    should_cancel=should_cancel,
+                    system_prompt=system_prompt,
+                )
+                result['html_path'] = str(html_path)
+            except Exception as exc:  # pragma: no cover - exercised via returned error paths
+                error['exception'] = exc
+
+        thread = threading.Thread(target=worker, name='kakao-summarizer-runner')
+        thread.start()
+        thread.join()
+        self._cancel_flag.clear()
+
+        if 'exception' in error:
+            exc = error['exception']
+            if isinstance(exc, summarize_kakao.CancelledError):
+                return {'ok': False, 'error': 'Cancelled by user'}
+            if isinstance(exc, (ValueError, FileNotFoundError)):
+                return {'ok': False, 'error': str(exc)}
+            raise exc
+
+        return {'ok': True, 'data': {'html_path': result['html_path']}}
