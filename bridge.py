@@ -49,3 +49,33 @@ class Bridge:
             return {'ok': True}
         except OSError as exc:
             return {'ok': False, 'error': str(exc)}
+
+    def parse_preview(self, file_path: str, date_from: str, date_to: str) -> dict:
+        from summarize_kakao import extract_room_name, filter_by_date, load_input_file
+
+        try:
+            all_messages = load_input_file(file_path)
+        except FileNotFoundError as exc:
+            return {'ok': False, 'error': str(exc)}
+        except ValueError as exc:
+            return {'ok': False, 'error': f'Parse failure: {exc}'}
+
+        matched = filter_by_date(all_messages, date_from=date_from, date_to=date_to)
+
+        def _sample(message: object) -> str:
+            if not message:
+                return ''
+            if isinstance(message, dict):
+                return (message.get('message') or '')[:120]
+            return str(message)[:120]
+
+        return {
+            'ok': True,
+            'data': {
+                'room_name': extract_room_name(file_path),
+                'total_parsed': len(all_messages),
+                'date_matched': len(matched),
+                'first_sample': _sample(matched[0]) if matched else '',
+                'last_sample': _sample(matched[-1]) if matched else '',
+            },
+        }
