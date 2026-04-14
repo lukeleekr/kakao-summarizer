@@ -3,3 +3,9 @@ __pycache__/
 .pytest_cache/
 output/*.md
 .superpowers/
+build/
+dist/
+*.spec
+assets/icon.iconset/
+assets/icon.icns
+assets/icon.png
