@@ -13,6 +13,8 @@ DEFAULT_SETTINGS = {
     'output_dir': './output/',
     'prompt_mode': 'append',
 }
+OLLAMA_FALLBACK = ['qwen3.5:35b', 'gemma3:27b']
+OLLAMA_TIMEOUT_SECONDS = 2
 
 
 class Bridge:
@@ -79,3 +81,34 @@ class Bridge:
                 'last_sample': _sample(matched[-1]) if matched else '',
             },
         }
+
+    def list_ollama_models(self) -> dict:
+        import subprocess
+
+        try:
+            result = subprocess.run(
+                ['ollama', 'list'],
+                capture_output=True,
+                text=True,
+                timeout=OLLAMA_TIMEOUT_SECONDS,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            return {
+                'ok': True,
+                'data': {'models': list(OLLAMA_FALLBACK), 'fallback': True},
+            }
+
+        lines = [line.strip() for line in (result.stdout or '').splitlines() if line.strip()]
+        models: list[str] = []
+        for line in lines[1:]:
+            parts = line.split()
+            if parts:
+                models.append(parts[0])
+
+        if not models:
+            return {
+                'ok': True,
+                'data': {'models': list(OLLAMA_FALLBACK), 'fallback': True},
+            }
+
+        return {'ok': True, 'data': {'models': models, 'fallback': False}}

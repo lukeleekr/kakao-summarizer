@@ -95,3 +95,57 @@ def test_parse_preview_md_file_support():
 
     assert result['ok'] is True, f"Expected ok=True, got error: {result.get('error')}"
     assert result['data']['total_parsed'] > 0
+
+
+def test_list_ollama_models_parses_output(monkeypatch):
+    from bridge import Bridge
+    import subprocess
+
+    fake_out = (
+        'NAME               ID        SIZE      MODIFIED\n'
+        'qwen3.5:35b        abc       22 GB     2 days ago\n'
+        'gemma3:27b         def       17 GB     1 week ago\n'
+    )
+
+    class FakeResult:
+        stdout = fake_out
+        returncode = 0
+
+    monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: FakeResult())
+    bridge = Bridge()
+    result = bridge.list_ollama_models()
+
+    assert result['ok'] is True
+    assert 'qwen3.5:35b' in result['data']['models']
+    assert 'gemma3:27b' in result['data']['models']
+
+
+def test_list_ollama_models_fallback_on_error(monkeypatch):
+    from bridge import Bridge
+    import subprocess
+
+    def boom(*args, **kwargs):
+        raise FileNotFoundError('ollama not installed')
+
+    monkeypatch.setattr(subprocess, 'run', boom)
+    bridge = Bridge()
+    result = bridge.list_ollama_models()
+
+    assert result['ok'] is True
+    assert result['data']['models'] == ['qwen3.5:35b', 'gemma3:27b']
+    assert result['data']['fallback'] is True
+
+
+def test_list_ollama_models_fallback_on_timeout(monkeypatch):
+    from bridge import Bridge
+    import subprocess
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd='ollama', timeout=2)
+
+    monkeypatch.setattr(subprocess, 'run', timeout)
+    bridge = Bridge()
+    result = bridge.list_ollama_models()
+
+    assert result['ok'] is True
+    assert result['data']['fallback'] is True
