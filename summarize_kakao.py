@@ -766,19 +766,29 @@ def _call_ollama(
     return response.message.content or ""
 
 
-def _call_openai(
+def _call_deepseek(
     system_prompt: str, user_prompt: str, model: str, api_key: str | None
 ) -> str:
+    """Call DeepSeek API via its OpenAI-compatible endpoint.
+
+    Uses the openai SDK as the HTTP client since DeepSeek serves an
+    OpenAI-compatible /v1/chat/completions endpoint. Reads DEEPSEEK_API_KEY
+    and defaults base_url to https://api.deepseek.com. Sets max_tokens to
+    32768 so deepseek-reasoner has room for full CoT + output; deepseek-chat
+    will silently cap at its 8K ceiling.
+    """
     import openai
 
-    key = api_key or os.environ.get("OPENAI_API_KEY")
+    base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+    key = api_key or os.environ.get("DEEPSEEK_API_KEY")
     if not key:
         raise ValueError(
-            "OpenAI API key required. Set OPENAI_API_KEY or pass --api-key"
+            "DeepSeek API key required. Set DEEPSEEK_API_KEY or pass --api-key"
         )
-    client = openai.OpenAI(api_key=key)
+    client = openai.OpenAI(api_key=key, base_url=base_url)
     response = client.chat.completions.create(
         model=model,
+        max_tokens=32768,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -808,6 +818,14 @@ def _call_anthropic(
     return block.text if hasattr(block, "text") else ""  # type: ignore[union-attr]
 
 
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+
+def _strip_think_tags(text: str) -> str:
+    """Remove <think>...</think> reasoning blocks leaked by reasoning models."""
+    return _THINK_RE.sub("", text).lstrip()
+
+
 def call_llm(
     system_prompt: str,
     user_prompt: str,
@@ -818,15 +836,16 @@ def call_llm(
 ) -> str:
     """Dispatch to the appropriate LLM provider and return the response text."""
     if provider == "ollama":
-        return _call_ollama(system_prompt, user_prompt, model=model, num_ctx=num_ctx)
-    elif provider == "openai":
-        return _call_openai(system_prompt, user_prompt, model=model, api_key=api_key)
+        raw = _call_ollama(system_prompt, user_prompt, model=model, num_ctx=num_ctx)
+    elif provider == "deepseek":
+        raw = _call_deepseek(system_prompt, user_prompt, model=model, api_key=api_key)
     elif provider == "anthropic":
-        return _call_anthropic(system_prompt, user_prompt, model=model, api_key=api_key)
+        raw = _call_anthropic(system_prompt, user_prompt, model=model, api_key=api_key)
     else:
         raise ValueError(
-            f"Unknown provider: {provider!r}. Choose from: ollama, openai, anthropic"
+            f"Unknown provider: {provider!r}. Choose from: ollama, deepseek, anthropic"
         )
+    return _strip_think_tags(raw)
 
 
 def chunk_messages_by_time(messages: list[dict], n_chunks: int = 3) -> list[list[dict]]:
@@ -960,7 +979,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--provider",
         default="ollama",
-        choices=["ollama", "openai", "anthropic"],
+        choices=["ollama", "deepseek", "anthropic"],
         help="LLM provider (default: ollama)",
     )
     parser.add_argument(
@@ -991,8 +1010,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def extract_room_name(file_path: str) -> str:
     """Extract chat room name from input filename.
 
-    Handles both old format (KakaoTalk_Chat_바이브랩스.csv) and
-    new export format with timestamp (KakaoTalk_Chat_바이브랩스_2026-04-02-20-43-05.csv).
+    Handles three formats:
+    - KakaoTalk export: ``KakaoTalk_Chat_바이브랩스.csv``
+    - KakaoTalk export with timestamp: ``KakaoTalk_Chat_바이브랩스_2026-04-02-20-43-05.csv``
+    - Manual copy: ``바이브랩스 4.4-4.5.md``, ``인공지능연구방_4.3-4.5.md``
     """
     stem = Path(file_path).stem
     m = re.search(r"[Kk]akao[Tt]alk_[Cc]hat_(.+)", stem, re.IGNORECASE)
@@ -1001,7 +1022,21 @@ def extract_room_name(file_path: str) -> str:
         # Strip trailing export timestamp (_YYYY-MM-DD-HH-MM-SS)
         room = re.sub(r"_\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$", "", room)
         return room
-    return "AI_trend_summary"
+    # Strip trailing numeric date patterns ("_4.3-4.5", " 2026-04-04~04-05", etc.)
+    cleaned = re.sub(r"[\s_]*\d[\d.\-~]*$", "", stem).strip()
+    return cleaned or "AI_trend_summary"
+
+
+def _format_date_range(date_start: str, date_end: str | None) -> str:
+    """Format a date range for filenames: 'Apr4', 'Apr4-5', 'Mar31-Apr2'."""
+    start = datetime.strptime(date_start, "%Y-%m-%d")
+    start_label = f"{start.strftime('%b')}{start.day}"
+    if not date_end or date_end == date_start:
+        return start_label
+    end = datetime.strptime(date_end, "%Y-%m-%d")
+    if start.year == end.year and start.month == end.month:
+        return f"{start_label}-{end.day}"
+    return f"{start_label}-{end.strftime('%b')}{end.day}"
 
 
 def make_output_filename(
@@ -1009,10 +1044,9 @@ def make_output_filename(
     date_end: str | None = None,
     room_name: str = "AI_trend_summary",
 ) -> str:
-    """Generate output filename (.html)."""
-    if date_end and date_end != date_start:
-        return f"{room_name}_{date_start}~{date_end}.html"
-    return f"{room_name}_{date_start}.html"
+    """Generate output filename as '<room>_<date-range>.html' (e.g., '바이브랩스_Apr4-5.html')."""
+    date_label = _format_date_range(date_start, date_end)
+    return f"{room_name}_{date_label}.html"
 
 
 def validate_output(text: str) -> bool:
@@ -1026,7 +1060,7 @@ def validate_output(text: str) -> bool:
 
 _PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "ollama": "qwen3.5:35b",
-    "openai": "gpt-4o-mini",
+    "deepseek": "deepseek-reasoner",
     "anthropic": "claude-haiku-4-5-20251001",
 }
 

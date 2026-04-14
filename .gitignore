@@ -1,14 +1,37 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Output & input data (private chat content)
 output/*.md
+output/*.html
+output/comparison_*/
+output/.claude/
+output/.DS_Store
+input/
+extracted/
+
+# Claude Code / Superpowers / Swarm session state
+.claude/
 .superpowers/
 .swarm/
+HANDOFF*.md
+
+# Build artifacts
 build/
 dist/
 *.spec
 assets/icon.iconset/
 assets/icon.icns
 assets/icon.png
+
+# Env files (secrets)
 .env
 .kakaosummary.env
+
+# macOS junk
+.DS_Store
+**/.DS_Store
+
+# User-specific local helper (contains hardcoded local paths)
+run_comparison.sh

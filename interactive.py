@@ -25,7 +25,7 @@ _STYLE = Style(
 
 _PROVIDER_DEFAULTS: dict[str, str] = {
     "ollama": "qwen3.5:35b",
-    "openai": "gpt-4o-mini",
+    "deepseek": "deepseek-reasoner",
     "anthropic": "claude-haiku-4-5-20251001",
 }
 
@@ -44,7 +44,9 @@ def _ask_file() -> str:
             print(f"  파일을 찾을 수 없습니다: {path}")
             continue
         if p.suffix.lower() not in (".csv", ".txt", ".zip"):
-            print(f"  지원하지 않는 형식입니다: {p.suffix}  (.csv / .txt / .zip만 가능)")
+            print(
+                f"  지원하지 않는 형식입니다: {p.suffix}  (.csv / .txt / .zip만 가능)"
+            )
             continue
         return str(p)
 
@@ -101,9 +103,15 @@ def _ask_provider() -> tuple[str, str, str | None]:
     provider = questionary.select(
         "LLM 제공자를 선택하세요:",
         choices=[
-            questionary.Choice("🖥  Ollama  (로컬, 무료 — ollama 설치 필요)", value="ollama"),
-            questionary.Choice("☁️  OpenAI  (GPT-4o 등, API 키 필요)", value="openai"),
-            questionary.Choice("☁️  Anthropic  (Claude, API 키 필요)", value="anthropic"),
+            questionary.Choice(
+                "🖥  Ollama  (로컬, 무료 — ollama 설치 필요)", value="ollama"
+            ),
+            questionary.Choice(
+                "☁️  DeepSeek  (deepseek-reasoner 등, API 키 필요)", value="deepseek"
+            ),
+            questionary.Choice(
+                "☁️  Anthropic  (Claude, API 키 필요)", value="anthropic"
+            ),
         ],
         style=_STYLE,
     ).ask()
@@ -121,17 +129,17 @@ def _ask_provider() -> tuple[str, str, str | None]:
     model = model.strip() or default_model
 
     api_key: str | None = None
-    if provider == "openai":
-        env_key = os.environ.get("OPENAI_API_KEY", "")
+    if provider == "deepseek":
+        env_key = os.environ.get("DEEPSEEK_API_KEY", "")
         if not env_key:
             api_key = questionary.password(
-                "OpenAI API 키 (OPENAI_API_KEY 환경변수 설정 시 생략 가능):",
+                "DeepSeek API 키 (DEEPSEEK_API_KEY 환경변수 설정 시 생략 가능):",
                 style=_STYLE,
             ).ask()
             if api_key is None:
                 raise SystemExit(0)
         else:
-            print("  ✓ OPENAI_API_KEY 환경변수에서 API 키를 사용합니다.")
+            print("  ✓ DEEPSEEK_API_KEY 환경변수에서 API 키를 사용합니다.")
 
     elif provider == "anthropic":
         env_key = os.environ.get("ANTHROPIC_API_KEY", "")
