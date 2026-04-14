@@ -149,3 +149,68 @@ def test_list_ollama_models_fallback_on_timeout(monkeypatch):
 
     assert result['ok'] is True
     assert result['data']['fallback'] is True
+
+
+def test_pick_file_returns_path():
+    from bridge import Bridge
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            return ('/tmp/chat.csv',)
+
+    bridge = Bridge()
+    bridge.set_window(FakeWindow())
+    result = bridge.pick_file()
+
+    assert result['ok'] is True
+    assert result['data']['path'] == '/tmp/chat.csv'
+
+
+def test_pick_file_cancelled():
+    from bridge import Bridge
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            return None
+
+    bridge = Bridge()
+    bridge.set_window(FakeWindow())
+    result = bridge.pick_file()
+
+    assert result['ok'] is False
+    assert 'cancel' in result['error'].lower()
+
+
+def test_pick_folder_returns_path(tmp_path):
+    from bridge import Bridge
+
+    class FakeWindow:
+        def create_file_dialog(self, *args, **kwargs):
+            return (str(tmp_path),)
+
+    bridge = Bridge()
+    bridge.set_window(FakeWindow())
+    result = bridge.pick_folder()
+
+    assert result['ok'] is True
+    assert result['data']['path'] == str(tmp_path)
+
+
+def test_validate_output_path_rejects_traversal():
+    from bridge import Bridge
+
+    bridge = Bridge()
+    result = bridge.validate_output_path('/etc')
+
+    assert result['ok'] is False
+    assert 'home' in result['error'].lower()
+
+
+def test_validate_output_path_accepts_home_subdir(tmp_path, monkeypatch):
+    from bridge import Bridge
+
+    monkeypatch.setenv('HOME', str(tmp_path))
+    bridge = Bridge()
+    result = bridge.validate_output_path(str(tmp_path / 'output'))
+
+    assert result['ok'] is True

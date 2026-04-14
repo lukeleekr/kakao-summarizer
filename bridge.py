@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import webview
+
 SETTINGS_DIR = Path.home() / 'Library' / 'Application Support' / 'kakao-summarizer'
 SETTINGS_FILE_NAME = 'settings.json'
 DEFAULT_SETTINGS = {
@@ -20,8 +22,14 @@ OLLAMA_TIMEOUT_SECONDS = 2
 class Bridge:
     """Methods exposed to the frontend via pywebview."""
 
+    def __init__(self) -> None:
+        self._window = None
+
     def ping(self) -> dict:
         return {'ok': True, 'data': 'pong'}
+
+    def set_window(self, window) -> None:
+        self._window = window
 
     def load_settings(self) -> dict:
         path = SETTINGS_DIR / SETTINGS_FILE_NAME
@@ -112,3 +120,41 @@ class Bridge:
             }
 
         return {'ok': True, 'data': {'models': models, 'fallback': False}}
+
+    def pick_file(self) -> dict:
+        if self._window is None:
+            return {'ok': False, 'error': 'Window not attached'}
+
+        result = self._window.create_file_dialog(
+            dialog_type=webview.OPEN_DIALOG,
+            allow_multiple=False,
+            file_types=('Chat files (*.csv;*.txt;*.md;*.zip)',),
+        )
+        if not result:
+            return {'ok': False, 'error': 'Cancelled'}
+        return {'ok': True, 'data': {'path': result[0]}}
+
+    def pick_folder(self, start: str | None = None) -> dict:
+        if self._window is None:
+            return {'ok': False, 'error': 'Window not attached'}
+
+        result = self._window.create_file_dialog(
+            dialog_type=webview.FOLDER_DIALOG,
+            directory=start or str(Path.home()),
+        )
+        if not result:
+            return {'ok': False, 'error': 'Cancelled'}
+        return {'ok': True, 'data': {'path': result[0]}}
+
+    def validate_output_path(self, path: str) -> dict:
+        try:
+            resolved = Path(path).expanduser().resolve()
+            home = Path.home().resolve()
+            if not (resolved == home or resolved.is_relative_to(home)):
+                return {
+                    'ok': False,
+                    'error': f'Output must be under your home directory ({home})',
+                }
+            return {'ok': True, 'data': {'path': str(resolved)}}
+        except (OSError, ValueError) as exc:
+            return {'ok': False, 'error': str(exc)}
