@@ -14,7 +14,6 @@ const state = {
   customPrompt: '',
   promptMode: 'append',
   outputDir: './output/',
-  apiKey: '',
   lastPath: null,
 };
 
@@ -169,7 +168,6 @@ async function doRun() {
       output_dir: state.outputDir,
       custom_prompt: state.customPrompt,
       prompt_mode: state.promptMode,
-      api_key: state.apiKey,
     });
   } catch (err) {
     res = {
@@ -189,10 +187,6 @@ async function doRun() {
 
   showView('form');
   toast(res.error || 'Run failed');
-  if (/api.key/i.test(res.error || '') || /DEEPSEEK_API_KEY|ANTHROPIC_API_KEY/.test(res.error || '')) {
-    $('api-key-row').classList.remove('hidden');
-    $('api-key').focus();
-  }
 }
 
 async function runPicker(action, onSuccess, ignoreCancelled = true) {
@@ -272,10 +266,6 @@ function bindEvents() {
 
   $('output-dir').onchange = (event) => {
     state.outputDir = event.target.value;
-  };
-
-  $('api-key').oninput = (event) => {
-    state.apiKey = event.target.value;
   };
 
   $('run-btn').onclick = () => doRun();
